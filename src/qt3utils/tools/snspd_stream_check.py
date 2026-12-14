@@ -45,7 +45,8 @@ def current_period(host, port):
         for it in items:
             if isinstance(it, dict) and it.get("label") == "InptMeasurementPeriod":
                 return it.get("value")
-    print(f"  (labelProps gave {len(replies)} replies; InptMeasurementPeriod not among them)")
+    print(f"  (labelProps gave {len(replies)} replies; InptMeasurementPeriod not among them: "
+          f"{json.dumps(replies)[:400]})")
     return None
 
 

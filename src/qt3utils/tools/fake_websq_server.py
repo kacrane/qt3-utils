@@ -30,7 +30,7 @@ ETB = b"\x17"
 
 class FakeWebSQ:
     def __init__(self, host="127.0.0.1", counts_port=12345, control_port=12000,
-                 period_ms=100, rate=10000.0, channels=2, poisson=True, latency_s=0.0, burst=1):
+                 period_ms=100, rate=10000.0, channels=2, poisson=True, latency_s=0.0, burst=1, gap_ms=0.0, min_period_ms=1):
         self.host = host
         self.counts_port = counts_port
         self.control_port = control_port
@@ -38,6 +38,8 @@ class FakeWebSQ:
         self.channels = channels
         self.poisson = poisson
         self.latency_s = latency_s
+        self.gap_ms = gap_ms  # dead time between lines (TQLM driver: ~28 ms)
+        self.min_period_ms = min_period_ms  # TQLM driver never counts less than 10 ms
         self.burst = burst  # send lines in bunches of this many (as a busy network can)
         self._held = b""
         self._n_held = 0
@@ -105,7 +107,7 @@ class FakeWebSQ:
         # Free running, like the driver: each period starts where the last ended.
         t_start = time.perf_counter()
         while not self._stop:
-            period = self.period_ms / 1000.0
+            period = max(self.period_ms, self.min_period_ms) / 1000.0
             t_end = t_start + period
             while True:
                 now = time.perf_counter()
@@ -136,7 +138,9 @@ class FakeWebSQ:
                         if c in self._clients:
                             self._clients.remove(c)
             # A new period takes effect at the next line, as on the driver.
-            t_start = t_end
+            t_start = t_end + self.gap_ms / 1000.0
+            while time.perf_counter() < t_start:
+                time.sleep(0.0005)
 
     def _accept_control(self):
         while not self._stop:

@@ -65,7 +65,11 @@ class WebSqTimedCounter:
         Seconds without any line before a read gives up (default 3).
     max_line_period : float
         Longest measurement period to ask the driver for, in seconds. A
-        longer sample is the sum of several lines.
+        longer sample is the sum of several lines. Each extra line costs the
+        driver's ~28 ms gap between lines, so keep this long (0.25 s).
+    min_line_period : float
+        Shortest period the driver really counts for (10 ms). A shorter
+        sample still counts 10 ms and is scaled to the sample time.
     """
 
     def __init__(
@@ -78,7 +82,8 @@ class WebSqTimedCounter:
         read_timeout: float = 3.0,
         auto_sync_period: bool = True,
         auto_enable_detectors: bool = False,
-        max_line_period: float = 0.05,
+        max_line_period: float = 0.25,
+        min_line_period: float = 0.01,
         start_guard: float = 0.002,
     ) -> None:
         self.host = host
@@ -90,6 +95,7 @@ class WebSqTimedCounter:
         self.auto_sync_period = auto_sync_period
         self.auto_enable_detectors = auto_enable_detectors
         self.max_line_period = max_line_period
+        self.min_line_period = min_line_period
         self.start_guard = start_guard
 
         self.sample_time_in_seconds = 1.0
@@ -114,14 +120,19 @@ class WebSqTimedCounter:
         self.auto_sync_period = bool(c.get("auto_sync_period", self.auto_sync_period))
         self.auto_enable_detectors = bool(c.get("auto_enable_detectors", self.auto_enable_detectors))
         self.max_line_period = float(c.get("max_line_period", self.max_line_period))
+        self.min_line_period = float(c.get("min_line_period", self.min_line_period))
         self.start_guard = float(c.get("start_guard", self.start_guard))
         if "sample_time_in_seconds" in c:
             self.configure_sample_time(float(c["sample_time_in_seconds"]))
 
     def _plan(self, sample_time: float) -> Tuple[int, int]:
         """(lines per sample, line period in ms) for a sample time."""
+        # TQLM measured 2026-12-14: the driver counts for the period, then
+        # spends ~28 ms not counting before the next line, and never counts
+        # less than 10 ms. So split only long samples, and never below 10 ms.
         k = max(1, math.ceil(sample_time / self.max_line_period - 1e-9))
-        period_ms = max(1, int(round(sample_time * 1000.0 / k)))
+        period_ms = max(int(round(self.min_line_period * 1000)), 1,
+                        int(round(sample_time * 1000.0 / k)))
         return k, period_ms
 
     @property
