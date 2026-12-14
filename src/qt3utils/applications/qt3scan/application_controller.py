@@ -171,17 +171,21 @@ class ScanController:
 
         # Calculate the time per pixel
         sample_time = scan_time / n_pixels
-        # Configure the counter controller
+        # Configure the counter controller (the SNSPD counter only tells the
+        # driver when the time actually changes, so this is free on later rows)
         self.counter_controller.configure_sample_time(sample_time=sample_time)
-        
-        # Drain stale measurements collected with old integration time
-        import time as time_module
-        time_module.sleep(0.1)  # brief wait for new measurements to arrive
-        for _ in range(5):
-            try:
-                self.counter_controller.sample_batch_counts()  # discard
-            except:
-                pass
+        # Counters that know when each count started (the SNSPD) give counts
+        # taken after the stage arrived, so they need no draining.
+        fresh_read = getattr(self.counter_controller, 'sample_fresh_counts', None)
+
+        if fresh_read is None:
+            # Drain stale measurements collected with old integration time
+            time.sleep(0.1)  # brief wait for new measurements to arrive
+            for _ in range(5):
+                try:
+                    self.counter_controller.sample_batch_counts()  # discard
+                except Exception:
+                    pass
 
         # Generate the positions to scan according to the usual 
         # numpy.linspace implementation.
@@ -195,28 +199,37 @@ class ScanController:
         output = np.zeros(shape=n_pixels)
 
         # Then iterate through the positions
-        import time as time_module
-        row_start = time_module.perf_counter()
+        row_start = time.perf_counter()
+        move_total = read_total = 0.0
+        done = 0
         for index, position in enumerate(positions):
             # Stop early if requested (e.g. scan window was closed)
             if self.stop_scan:
                 logger.info('Stopping scan early due to stop request.')
                 break
-            px_start = time_module.perf_counter()
+            px_start = time.perf_counter()
             # Move to the desired position
             self._set_axis(axis_controller=axis_controller, position=position)
-            move_time = time_module.perf_counter() - px_start
-            
-            read_start = time_module.perf_counter()
+            read_start = time.perf_counter()
+            move_total += read_start - px_start
+
             # Get the counts
-            counts = self.counter_controller.sample_batch_counts()
-            read_time = time_module.perf_counter() - read_start
-            
+            if fresh_read is not None:
+                counts = fresh_read()
+            else:
+                counts = self.counter_controller.sample_batch_counts()
+            read_total += time.perf_counter() - read_start
+            done += 1
+
             # Store in the buffer
             output[index] = counts
-            
-        row_time = time_module.perf_counter() - row_start
-        logger.info(f'Row completed: {row_time:.2f}s for {n_pixels} pixels')
+
+        row_time = time.perf_counter() - row_start
+        if done:
+            logger.info(f'Row completed: {row_time:.2f}s for {done} pixels '
+                        f'(per pixel: move {1e3 * move_total / done:.1f} ms, '
+                        f'counts {1e3 * read_total / done:.1f} ms, '
+                        f'pixel time {1e3 * sample_time:.1f} ms)')
 
         # Set the scanning flag
         self.scanning = False

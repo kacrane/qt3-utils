@@ -61,3 +61,38 @@ python3 src/qt3utils/tools/test_snspd_connection.py --host 3.3.44.57
 Check SNSPD is powered on and network connected.
 
 For more details, see the Single Quantum EOS manual.
+
+## 6. How the counts stream is read (2026-12-14)
+
+The Atlas driver sends one line, `unix_timestamp,ch1,ch2,...`, at the end of
+every measurement period, nonstop. `WebSqTimedCounter` reads it the way Single
+Quantum's own clients do:
+
+- A background thread (`CountsReader` in `websq_client.py`) takes in every line
+  the moment it arrives and keeps it in a ring buffer with its arrival time and
+  the driver's timestamp. Nothing piles up in the network buffer, so no count
+  is ever read late.
+- **Scans** use `sample_fresh_counts()`: each pixel only adds lines whose period
+  started after the stage moved there. A pixel longer than `max_line_period`
+  (default 50 ms) is split into several shorter lines, so the wait for the next
+  line to begin stays short.
+- **The scope** uses `read_new_counts()`: every new line since the last read,
+  plotted at the time it arrived.
+- The measurement period is sent to the driver only when it changes (once per
+  scan, not once per row). Lines that may still hold the old period are skipped.
+- If no line comes for `read_timeout` seconds (default 3), the read stops with
+  an error instead of hanging.
+
+Each scan row logs how long the moves and the counts took per pixel.
+
+To measure the real stream (lines per second at each period, bunching):
+
+```bash
+python -m qt3utils.tools.snspd_stream_check --host 3.3.44.57
+```
+
+To try the code without the SNSPD, run a fake driver on this computer:
+
+```bash
+python -m qt3utils.tools.fake_websq_server --rate 50000
+```

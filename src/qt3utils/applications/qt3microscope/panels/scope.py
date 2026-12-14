@@ -343,17 +343,26 @@ class ScopePanel:
             self.counter = counters.make_counter(self.cfg, self.sample_time)
         self.counter.start()
         self.counter.configure_sample_time(sample_time=self.sample_time)
-        time.sleep(0.1)  # drain readings taken with the old sample time (as qt3scope does)
-        for _ in range(5):
-            try:
-                self.counter.sample_batch_counts()
-            except Exception:
-                pass
+        if not hasattr(self.counter, "read_new_counts"):
+            time.sleep(0.1)  # drain readings taken with the old sample time (as qt3scope does)
+            for _ in range(5):
+                try:
+                    self.counter.sample_batch_counts()
+                except Exception:
+                    pass
         t0 = self.data_x[-1] if self.data_x else 0.0
         return time.time() - t0  # time origin so the trace continues after a pause
 
     def _daq_chunk(self, origin, scale):
         xs, ys = [], []
+        if hasattr(self.counter, "read_new_counts"):
+            # SNSPD: its reader thread keeps every line with its arrival time,
+            # so take all the new ones at once, each at the time it came in.
+            time.sleep(CHUNK_S)
+            for wall, counts in self.counter.read_new_counts():
+                xs.append(wall - origin)
+                ys.append(float(counts) * scale)
+            return xs, ys
         n = max(1, int(round(CHUNK_S / self.sample_time)))
         for _ in range(n):
             counts = self.counter.sample_batch_counts()

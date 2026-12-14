@@ -23,7 +23,7 @@ QT3SCAN:
       auto_sync_period : true
       auto_enable_detectors : false
       connect_timeout : 10.0
-      read_timeout : 30.0
+      read_timeout : 3.0
 
   PiezoX:
     import_path : qt3utils.hardware.nidaq.analogoutputs.nidaqposition
