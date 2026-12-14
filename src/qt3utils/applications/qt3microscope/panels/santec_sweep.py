@@ -262,13 +262,24 @@ class SweepRun:
                 self.ctrl._write_output(self.ctrl.active_laser, False)
             self.ctrl.route_switch(laser)
 
+    LASER_ON_SETTLE_S = 1.0  # after a laser's output comes on (or a laser switch)
+
     def set_wavelength(self, wl, laser=None):
+        """Set wl; if that turned a laser's output on or switched lasers, wait
+        LASER_ON_SETTLE_S so the first reading isn't taken in the dark (the
+        2026-12-14 TQLM sweep's first point read PDA50B2 at 9 mV)."""
+        before = self.ctrl.active_laser
+        was_on = bool(before and before.get("lasing"))
         if laser is None:
             self.ctrl.set_wavelength(wl)  # qt3santec's choice of laser
         else:
             self.route(laser)
             laser["obj"].write(f":WAV {wl}")
             self.ctrl._ensure_output_on(laser)
+        if self.ctrl.active_laser is not before or not was_on:
+            self.sleep_until(time.perf_counter() + self.LASER_ON_SETTLE_S)
+            return True
+        return False
 
     def post(self, kind, **kw):
         self.events.put((kind, kw))
@@ -290,6 +301,10 @@ class SweepRun:
             if SNSPD in self.sweep.channels:
                 self.start_counter()
             plan = self.passes()
+            if s["mode"] == "step":
+                # Go to the start first (output on, laser settled), as qt3santec did.
+                self.set_wavelength(float(s["start"]), self.fixed_laser())
+                self.sleep_until(time.perf_counter() + 0.5)
             total = s["scans"] * sum(abs(b - a) / sp for a, b, sp, _, _ in plan) \
                 + max(0, s["scans"] - 1) * s.get("delay", 0.0)
             self.post("plan", total=total)
@@ -364,7 +379,8 @@ class SweepRun:
         last_post = 0.0
         for k, wl in enumerate(wls):
             self.check()
-            self.set_wavelength(float(wl), laser)
+            if self.set_wavelength(float(wl), laser):
+                t_start = time.perf_counter() - k * dwell  # waited for the laser: keep the full dwell
             if settle:
                 time.sleep(settle)
             t_from = time.perf_counter()
@@ -404,7 +420,10 @@ class SweepRun:
         duration = abs(b - a) / speed
         ctrl.stop_continuous_sweep(laser)
         time.sleep(0.2)
+        was_on = ctrl.active_laser is laser and bool(laser.get("lasing"))
         ctrl.configure_continuous_sweep(laser, a, b, int(speed), 1)  # one-way; returns are their own pass
+        if not was_on:  # output just came on (or the laser switched): let it settle
+            self.sleep_until(time.perf_counter() + self.LASER_ON_SETTLE_S)
         self.on_reading(laser["name"], a)
         names = [d["name"] for d in self.detectors]
         n_bins = max(2, int(points))
@@ -680,6 +699,22 @@ class SantecSweepTab:
         self.e_speed.bind("<KeyRelease>", lambda ev: self._update_hint(), add="+")
         self.e_speed.bind("<<ComboboxSelected>>", lambda ev: self._update_hint(), add="+")
 
+        # Autosave (Kendall, 2026-12-14): on by default, folder shown and
+        # changeable; each sweep is written as a CSV when it ends.
+        save = ttk.Frame(left)
+        save.grid(row=r, column=0, columnspan=2, sticky="we", pady=(10, 0))
+        save.columnconfigure(1, weight=1)
+        self.autosave = tk.BooleanVar(value=True)
+        ttk.Checkbutton(save, text="Autosave", variable=self.autosave,
+                        command=self._show_save_dir).grid(row=0, column=0, sticky="w")
+        ttk.Button(save, text="Folder...", command=self._pick_save_dir).grid(row=0, column=2, sticky="e")
+        self.save_dir_lbl = ttk.Label(save, text="", foreground=C.muted)
+        self.save_dir_lbl.grid(row=1, column=0, columnspan=3, sticky="w")
+        ToolTip(self.save_dir_lbl, lambda: "Each sweep is written as a CSV here when it ends (also when "
+                "stopped): " + (self.save_dir or auto_save_dir(self.save_dirs)))
+        r += 1
+        self.save_dir = None
+
         self.go_btn = tk.Button(left, text="Start sweep", bg=C.go, fg="white", activebackground=C.go,
                                 activeforeground="white", font=("TkDefaultFont", 11, "bold"),
                                 command=self._go_or_stop)
@@ -693,6 +728,11 @@ class SantecSweepTab:
         r += 1
         self.laser_text = ttk.Label(left, text="", foreground=C.muted, wraplength=self.px(240))
         self.laser_text.grid(row=r, column=0, columnspan=2, sticky="w")
+        r += 1
+        self.saved_text = ttk.Label(left, text="", foreground=C.muted)
+        self.saved_text.grid(row=r, column=0, columnspan=2, sticky="w")
+        self._saved_path = ""
+        ToolTip(self.saved_text, lambda: self._saved_path or "No file yet")
 
         # Right: sweep list, what to show, plot.
         right = ttk.Frame(self.frame)
@@ -711,6 +751,7 @@ class SantecSweepTab:
                 "photodiode (laser power). Col / Exc: their ratio point by point, which takes out the "
                 "laser's power changes with wavelength (the saved data stay raw).")
         self._show_keys = {}
+        self._show_kinds = {}
         self.view = tk.StringVar(value="lines")
         for val, text in (("lines", "Lines"), ("map", "Map")):
             ttk.Radiobutton(top, text=text, value=val, variable=self.view,
@@ -718,8 +759,8 @@ class SantecSweepTab:
         # Saving is the plot toolbar's disk button (CSV + PNG); every sweep is
         # also saved as a CSV by itself.
         self.save_btn = None
-        ToolTip(self.pick, "Every sweep is saved as a CSV by itself in " + auto_save_dir(self.save_dirs)
-                + ". The disk button under the plot saves the shown sweep (CSV and PNG) where you choose.")
+        ToolTip(self.pick, "Sweeps from this session, newest first. The disk button under the plot "
+                "saves the shown sweep (CSV and PNG) where you choose.")
 
         self.plot = ttk.Frame(right)
         self.plot.pack(side="top", fill="both", expand=True)
@@ -769,6 +810,22 @@ class SantecSweepTab:
             out.append(self.det_choice.get())
         out += [n for n, v in self.extra.items() if v.get()]
         return out
+
+    def _show_save_dir(self):
+        folder = self.save_dir or auto_save_dir(self.save_dirs)
+        short = folder if len(folder) <= 34 else "…" + folder[-33:]
+        self.save_dir_lbl.configure(text=f"to {short}" if self.autosave.get() else "off: save with 💾 under the plot",
+                                    foreground=C.muted)
+
+    def _pick_save_dir(self):
+        folder = filedialog.askdirectory(parent=self.frame, title="Autosave Santec sweeps in",
+                                         initialdir=self.save_dir or auto_save_dir(self.save_dirs),
+                                         mustexist=False)
+        if folder:
+            self.save_dir = os.path.normpath(folder)
+            self.autosave.set(True)
+            self._show_save_dir()
+            self._save_settings()
 
     def _toggle_more(self):
         if self.more.winfo_ismapped():
@@ -825,6 +882,9 @@ class SantecSweepTab:
                 var.set(bool(d["record"][name]))
         self.view.set(d.get("view", "lines"))
         self._show_kind = d.get("show", "col")
+        self.autosave.set(bool(d.get("autosave", True)))
+        self.save_dir = d.get("save_dir") or None
+        self._show_save_dir()
         self._mode_changed()
 
     def _save_settings(self):
@@ -832,7 +892,8 @@ class SantecSweepTab:
         d.update(speed=self.e_speed.get().strip(), mode=self.mode.get(), two_way=bool(self.two_way.get()),
                  laser=self.laser_choice.get(), detector_on=bool(self.det_on.get()),
                  detector=self.det_choice.get(), record={k: bool(v.get()) for k, v in self.extra.items()},
-                 view=self.view.get(), show=getattr(self, "_show_kind", "col"))
+                 view=self.view.get(), show=getattr(self, "_show_kind", "col"),
+                 autosave=bool(self.autosave.get()), save_dir=self.save_dir or "")
         _save_state(d)
 
     def _mode_changed(self):
@@ -1010,6 +1071,7 @@ class SantecSweepTab:
         self._passes_total = sweep.settings["scans"] * (2 if sweep.settings["two_way"] else 1)
         self.bar.configure(value=0)
         self.prog_text.configure(text="Starting...")
+        self.saved_text.configure(text="")
         self._update_buttons()
         kind = "Step" if sweep.settings["mode"] == "step" else "Continuous"
         self.msg.set(f"{kind} sweep {sweep.settings['start']:g}–{sweep.settings['end']:g} nm started.")
@@ -1032,10 +1094,22 @@ class SantecSweepTab:
         if not self._closing:
             santec._update_controls()
             # Read the laser back now that the sweep has let go of it.
-            santec._submit("read", santec._read, lambda r: setattr(santec, "reading", r), quiet=True)
+            def read_back(r):
+                santec.reading = r
+                if r and r.get("laser") and r.get("wavelength_nm") is not None and not self._closing:
+                    self.laser_text.configure(text=f"{r['laser']} · {r['wavelength_nm']:.3f} nm")
+            santec._submit("read", santec._read, read_back, quiet=True)
         self._drain_events()
         path = self._auto_save(sweep)
         where = f" Saved {path}." if path else ""
+        if path:
+            self.saved_text.configure(text=f"✓ Saved {os.path.basename(path)}", foreground=C.green)
+            self._saved_path = path
+        elif not self.autosave.get() and sweep.passes:
+            self.saved_text.configure(text="Not saved (Autosave off): use 💾 under the plot", foreground=C.orange)
+        else:
+            self.saved_text.configure(text="Could not save: see the Log" if sweep.passes else "",
+                                      foreground=C.red)
         if not ok:
             self.msg.set(f"Sweep failed: {result}.{where}", "warning")
             self.prog_text.configure(text="Failed")
@@ -1052,9 +1126,9 @@ class SantecSweepTab:
             self.redraw()
 
     def _auto_save(self, sweep):
-        if not sweep.passes:
+        if not sweep.passes or not self.autosave.get():
             return None
-        folder = auto_save_dir(self.save_dirs)
+        folder = self.save_dir or auto_save_dir(self.save_dirs)
         try:
             os.makedirs(folder, exist_ok=True)
             path = os.path.join(folder, sweep.file_stem() + ".csv")
@@ -1194,8 +1268,12 @@ class SantecSweepTab:
             y, ref = p["data"].get(col), p["data"].get(self.reference)
             if y is None or ref is None:
                 return None
+            # Leave out points where the excitation is near zero (laser off or
+            # blocked): under 2% of its typical level they would divide by noise.
+            good = np.abs(ref[np.isfinite(ref)])
+            floor = max(1e-6, 0.02 * float(np.median(good))) if good.size else 1e-6
             with np.errstate(invalid="ignore", divide="ignore"):
-                return np.where(np.abs(ref) > 1e-6, y / ref, np.nan)
+                return np.where(np.abs(ref) > floor, y / ref, np.nan)
         return p["data"].get(key)
 
     def _ylabel(self, key):
