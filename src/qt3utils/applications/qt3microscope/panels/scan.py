@@ -34,6 +34,34 @@ from qt3utils.applications.qt3microscope.widgets import GRAY, RED, StatusLine
 from qt3utils.applications.qt3microscope import counters, savedir
 from qt3utils.applications.qt3microscope.theme import C, save_figure
 
+# Image scan time box: per row or per pixel, and its value (both setups).
+TIME_STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_image_time.json")
+
+
+def _load_time_state():
+    import json
+    try:
+        with open(TIME_STATE_PATH, encoding="utf-8") as f:
+            d = json.load(f)
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_time_state(state):
+    import json
+    try:
+        os.makedirs(os.path.dirname(TIME_STATE_PATH), exist_ok=True)
+        with open(TIME_STATE_PATH, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+    except OSError:
+        pass
+
+
+def _fmt_time(t):
+    """Short text for a time in seconds (e.g. 1, 0.0125, 0.8)."""
+    return f"{float(t):.6g}"
+
 logger = logging.getLogger(__name__)
 
 AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
@@ -624,7 +652,23 @@ class ImageScanTab(_PlotTab):
         self._heading(r, "Confocal image")
         self.range_e = self._entry(r + 1, "Range (µm)", self.cfg.get("range", 80))
         self.pixels_e = self._entry(r + 2, "Number of pixels", self.cfg.get("pixels", 80))
-        self.time_e = self._entry(r + 3, "Time per row (s)", self.cfg.get("time", 1))
+        # Time per row or per pixel (toggle under Image settings). The choice and
+        # the value are remembered in TIME_STATE_PATH until changed.
+        self._time_state = _load_time_state()
+        self.time_per_pixel = tk.BooleanVar(value=bool(self._time_state.get("per_pixel", False)))
+        self.time_lbl = ttk.Label(self.left, text="")
+        self.time_lbl.grid(row=r + 3, column=0, sticky="w", pady=2)
+        self.time_e = ttk.Entry(self.left, width=8)
+        self.time_e.grid(row=r + 3, column=1, sticky="w", padx=(6, 0), pady=2)
+        t0 = self._time_state.get("value")
+        if t0 is None:  # first launch: the profile's time per row
+            t0 = float(self.cfg.get("time", 1))
+            if self.time_per_pixel.get():
+                t0 /= max(1, int(self.cfg.get("pixels", 80)))
+        self.time_e.insert(0, _fmt_time(t0))
+        self._time_label()
+        for ev in ("<FocusOut>", "<Return>"):
+            self.time_e.bind(ev, lambda e: self._save_time_state())
         btns = ttk.Frame(self.left)
         btns.grid(row=r + 4, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.start_btn = tk.Button(btns, text="Start scan", width=10, bg=C.go, fg="white", command=self.start)
@@ -664,6 +708,11 @@ class ImageScanTab(_PlotTab):
         self.norm_pinned = tk.BooleanVar(value=False)
         ttk.Checkbutton(box, text="Same range on pinned image", variable=self.norm_pinned,
                         command=self.redraw).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        # Off: the time box above is the time per row. On: time per pixel. The
+        # value is converted when you switch, using the number of pixels.
+        ttk.Checkbutton(box, text="Time per pixel (instead of per row)", variable=self.time_per_pixel,
+                        command=self._switch_time_mode).grid(row=5, column=0, columnspan=2, sticky="w",
+                                                             pady=(4, 0))
         self._img_box_row = r + 6
         self.pos_var = tk.StringVar(value="")
         ttk.Label(self.left, textvariable=self.pos_var, justify="left",
@@ -866,10 +915,41 @@ class ImageScanTab(_PlotTab):
         self._buttons()
 
     # -- settings ----------------------------------------------------------
+    def _time_label(self):
+        self.time_lbl.configure(text="Time per pixel (s)" if self.time_per_pixel.get() else "Time per row (s)")
+
+    def _switch_time_mode(self):
+        """Convert the time box between per row and per pixel (n = number of pixels)."""
+        per_pixel = self.time_per_pixel.get()
+        try:
+            t = float(self.time_e.get())
+            n = max(1, int(self.pixels_e.get()))
+        except ValueError:
+            t = None
+        if t is not None:
+            t = t / n if per_pixel else t * n
+            self.time_e.delete(0, "end")
+            self.time_e.insert(0, _fmt_time(t))
+        self._time_label()
+        self._save_time_state()
+
+    def _save_time_state(self):
+        try:
+            value = float(self.time_e.get())
+        except ValueError:
+            value = self._time_state.get("value")
+        self._time_state = {"per_pixel": bool(self.time_per_pixel.get()), "value": value}
+        _save_time_state(self._time_state)
+
     def _read_settings(self):
         rng = float(self.range_e.get())
         n = int(self.pixels_e.get())
         t = float(self.time_e.get())
+        if self.time_per_pixel.get():
+            if t < 0.001 / max(1, n):
+                raise ValueError("Time per pixel is too short.")
+            t = t * n  # the scan code works in time per row
+        self._save_time_state()
         lo_x, hi_x = self.engine.limits("x")
         lo_y, hi_y = self.engine.limits("y")
         if rng < 0.1:
