@@ -34,7 +34,7 @@ from qt3utils.applications.qt3microscope.widgets import GRAY, RED, StatusLine
 from qt3utils.applications.qt3microscope import counters, savedir
 from qt3utils.applications.qt3microscope.theme import C, save_figure
 
-# Image scan time box: per row or per pixel, and its value (both setups).
+# Image scan time box: per row (s) or per pixel (ms), and its value in seconds (both setups).
 TIME_STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_image_time.json")
 
 
@@ -660,12 +660,12 @@ class ImageScanTab(_PlotTab):
         self.time_lbl.grid(row=r + 3, column=0, sticky="w", pady=2)
         self.time_e = ttk.Entry(self.left, width=8)
         self.time_e.grid(row=r + 3, column=1, sticky="w", padx=(6, 0), pady=2)
-        t0 = self._time_state.get("value")
+        t0 = self._time_state.get("value")  # seconds, per row or per pixel
         if t0 is None:  # first launch: the profile's time per row
             t0 = float(self.cfg.get("time", 1))
             if self.time_per_pixel.get():
                 t0 /= max(1, int(self.cfg.get("pixels", 80)))
-        self.time_e.insert(0, _fmt_time(t0))
+        self.time_e.insert(0, _fmt_time(t0 * self._time_unit()))
         self._time_label()
         for ev in ("<FocusOut>", "<Return>"):
             self.time_e.bind(ev, lambda e: self._save_time_state())
@@ -915,27 +915,36 @@ class ImageScanTab(_PlotTab):
         self._buttons()
 
     # -- settings ----------------------------------------------------------
+    def _time_unit(self):
+        """Box units per second: time per pixel is in ms, time per row in s."""
+        return 1000.0 if self.time_per_pixel.get() else 1.0
+
     def _time_label(self):
-        self.time_lbl.configure(text="Time per pixel (s)" if self.time_per_pixel.get() else "Time per row (s)")
+        self.time_lbl.configure(text="Time per pixel (ms)" if self.time_per_pixel.get() else "Time per row (s)")
+
+    def _time_seconds(self):
+        """The time box in seconds (per pixel or per row, as the toggle says)."""
+        return float(self.time_e.get()) / self._time_unit()
 
     def _switch_time_mode(self):
-        """Convert the time box between per row and per pixel (n = number of pixels)."""
+        """Convert the time box between per row (s) and per pixel (ms), n = number of pixels."""
         per_pixel = self.time_per_pixel.get()
         try:
-            t = float(self.time_e.get())
+            # The box still holds the old mode's units.
+            t = float(self.time_e.get()) / (1.0 if per_pixel else 1000.0)
             n = max(1, int(self.pixels_e.get()))
         except ValueError:
             t = None
         if t is not None:
             t = t / n if per_pixel else t * n
             self.time_e.delete(0, "end")
-            self.time_e.insert(0, _fmt_time(t))
+            self.time_e.insert(0, _fmt_time(t * self._time_unit()))
         self._time_label()
         self._save_time_state()
 
     def _save_time_state(self):
         try:
-            value = float(self.time_e.get())
+            value = self._time_seconds()
         except ValueError:
             value = self._time_state.get("value")
         self._time_state = {"per_pixel": bool(self.time_per_pixel.get()), "value": value}
@@ -944,10 +953,8 @@ class ImageScanTab(_PlotTab):
     def _read_settings(self):
         rng = float(self.range_e.get())
         n = int(self.pixels_e.get())
-        t = float(self.time_e.get())
+        t = self._time_seconds()
         if self.time_per_pixel.get():
-            if t < 0.001 / max(1, n):
-                raise ValueError("Time per pixel is too short.")
             t = t * n  # the scan code works in time per row
         self._save_time_state()
         lo_x, hi_x = self.engine.limits("x")
