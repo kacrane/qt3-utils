@@ -20,8 +20,8 @@ A simpler version of the standalone qt3santec app's Sweeps section
   each sweep is saved as a CSV by itself. Save sweep writes a CSV and a PNG
   where you choose.
 - Lines (latest scan bold, earlier ones faint, return passes dashed) or Map
-  (scan against wavelength). "÷ reference" divides by the laser-power
-  photodiode. The plot toolbar's zoom and ⌂ replace qt3santec's min/max boxes.
+  (scan against wavelength). Show picks "Col: <detector>" (photodiode or
+  SNSPD), "Exc: <detector>" (laser power) or "Col / Exc", their ratio. The plot toolbar's zoom and ⌂ replace qt3santec's min/max boxes.
 
 The sweep runs on the Santec panel's worker, so nothing else talks to the
 lasers meanwhile, and it marks the DAQ busy (qt3_daq_busy_marker), so the
@@ -55,6 +55,7 @@ STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_s
 SAVE_DIRS = [r"M:\qt3microscope_santec", r"\\host-m.coral.uw.edu\mhome\qt3microscope_santec"]
 CONT_SPEEDS = [1, 2, 5, 10, 20, 50, 100, 200]  # nm/s the TSL's own sweep accepts
 SNSPD = "SNSPD"
+RATIO = "Col / Exc"  # the Show choice: collection divided by excitation
 MAX_SWEEPS = 30  # kept in the Sweep list
 
 
@@ -611,8 +612,9 @@ class SantecSweepTab:
         self.det_choice = tk.StringVar(value="")
         self.det_radios = {}
         self.extra = {}  # other photodiodes: name -> BooleanVar
-        choices = [(d["name"], f"Photodiode {d['name']} ({d['channel']})")
-                   for d in self.detectors if d.get("path")]
+        # DAQ channels are in the tooltips (Kendall, 2026-12-14).
+        choices = [(d["name"], f"Photodiode {d['name']}") for d in self.detectors if d.get("path")]
+        chan = {d["name"]: d["channel"] for d in self.detectors}
         if self.scope_cfg:
             choices.append((SNSPD, "SNSPD counts (Step only)"))
         if choices:
@@ -628,6 +630,8 @@ class SantecSweepTab:
                 rb.grid(row=r, column=0, columnspan=2, sticky="w", padx=(self.px(22), 0))
                 self.det_radios[name] = rb
                 r += 1
+                if name in chan:
+                    ToolTip(rb, f"{name} on DAQ {self.device}/{chan[name]}, behind the flip mirrors.")
             if SNSPD in self.det_radios:
                 ToolTip(self.det_radios[SNSPD], "Counts per second at each wavelength (PLE-style). The "
                         "scope pauses and the piezos and scans wait while the sweep runs. Each point "
@@ -637,20 +641,14 @@ class SantecSweepTab:
                 continue
             var = tk.BooleanVar(value=True)
             text = f"Excitation: {d['name']}" if d.get("reference") else (d.get("label") or d["name"])
-            cb = ttk.Checkbutton(left, text=f"{text} ({d['channel']})", variable=var)
+            cb = ttk.Checkbutton(left, text=text, variable=var)
             cb.grid(row=r, column=0, columnspan=2, sticky="w")
             if d.get("reference"):
-                ToolTip(cb, f"{d['name']} reads the laser power (excitation) from the beam sampler.")
+                ToolTip(cb, f"{d['name']} on DAQ {self.device}/{d['channel']}: the laser power "
+                        "(excitation) from the beam sampler.")
+            else:
+                ToolTip(cb, f"{d['name']} on DAQ {self.device}/{d['channel']}.")
             self.extra[d["name"]] = var
-            r += 1
-        self.ratio = tk.BooleanVar(value=False)
-        if self.reference:
-            self.ratio_cb = ttk.Checkbutton(left, text="Plot as ratio Collection / Excitation",
-                                            variable=self.ratio, command=self.redraw)
-            self.ratio_cb.grid(row=r, column=0, columnspan=2, sticky="w")
-            ToolTip(self.ratio_cb, f"Divide the collection detector by {self.reference} (the laser power), "
-                    "point by point, to take out the laser's power changes with wavelength. "
-                    "Changes the plot only; the saved data stay raw.")
             r += 1
 
         self.more_btn = ttk.Button(left, text="⚙ More settings", command=self._toggle_more)
@@ -702,21 +700,26 @@ class SantecSweepTab:
         top = ttk.Frame(right, padding=(4, 6))
         top.pack(fill="x")
         ttk.Label(top, text="Sweep").pack(side="left")
-        self.pick = ttk.Combobox(top, state="readonly", width=36)
+        self.pick = ttk.Combobox(top, state="readonly", width=30)
         self.pick.pack(side="left", padx=6)
         self.pick.bind("<<ComboboxSelected>>", lambda e: self._show(self.sweeps[::-1][self.pick.current()]))
         ttk.Label(top, text="Show").pack(side="left", padx=(8, 0))
         self.show_ch = ttk.Combobox(top, state="readonly", width=12)
         self.show_ch.pack(side="left", padx=4)
-        self.show_ch.bind("<<ComboboxSelected>>", lambda e: self.redraw())
+        self.show_ch.bind("<<ComboboxSelected>>", lambda e: self._show_picked())
+        ToolTip(self.show_ch, "Col: the collection detector (photodiode or SNSPD). Exc: the excitation "
+                "photodiode (laser power). Col / Exc: their ratio point by point, which takes out the "
+                "laser's power changes with wavelength (the saved data stay raw).")
+        self._show_keys = {}
         self.view = tk.StringVar(value="lines")
         for val, text in (("lines", "Lines"), ("map", "Map")):
             ttk.Radiobutton(top, text=text, value=val, variable=self.view,
                             command=self.redraw).pack(side="left", padx=(8 if val == "lines" else 2, 0))
-        self.save_btn = ttk.Button(top, text="Save sweep", command=self.save_as)
-        self.save_btn.pack(side="left", padx=(12, 0))
-        ToolTip(self.save_btn, "Write this sweep as a CSV and the plot as a PNG where you choose. "
-                "Every sweep is also saved as a CSV by itself in " + auto_save_dir(self.save_dirs) + ".")
+        # Saving is the plot toolbar's disk button (CSV + PNG); every sweep is
+        # also saved as a CSV by itself.
+        self.save_btn = None
+        ToolTip(self.pick, "Every sweep is saved as a CSV by itself in " + auto_save_dir(self.save_dirs)
+                + ". The disk button under the plot saves the shown sweep (CSV and PNG) where you choose.")
 
         self.plot = ttk.Frame(right)
         self.plot.pack(side="top", fill="both", expand=True)
@@ -821,7 +824,7 @@ class SantecSweepTab:
             if name in (d.get("record") or {}):
                 var.set(bool(d["record"][name]))
         self.view.set(d.get("view", "lines"))
-        self.ratio.set(bool(d.get("ratio", False)))
+        self._show_kind = d.get("show", "col")
         self._mode_changed()
 
     def _save_settings(self):
@@ -829,7 +832,7 @@ class SantecSweepTab:
         d.update(speed=self.e_speed.get().strip(), mode=self.mode.get(), two_way=bool(self.two_way.get()),
                  laser=self.laser_choice.get(), detector_on=bool(self.det_on.get()),
                  detector=self.det_choice.get(), record={k: bool(v.get()) for k, v in self.extra.items()},
-                 view=self.view.get(), ratio=bool(self.ratio.get()))
+                 view=self.view.get(), show=getattr(self, "_show_kind", "col"))
         _save_state(d)
 
     def _mode_changed(self):
@@ -903,7 +906,8 @@ class SantecSweepTab:
         self.go_btn.configure(text="Stop sweep" if running else "Start sweep",
                               bg=C.stop if running else C.go,
                               activebackground=C.stop if running else C.go)
-        self.save_btn.configure(state="normal" if self.shown is not None else "disabled")
+        if self.save_btn is not None:
+            self.save_btn.configure(state="normal" if self.shown is not None else "disabled")
 
     def _go_or_stop(self):
         if self.run is not None:
@@ -1019,6 +1023,9 @@ class SantecSweepTab:
         sweep.stopped = (not ok) or result == "stopped"
         santec = self.santec
         santec.sweeping = False
+        power = getattr(self.hub, "power", None)
+        if power is not None and hasattr(power, "sweep_done"):
+            power.sweep_done()
         if self._using_counter and self.engine is not None:
             self._using_counter = False
             self.engine.release()
@@ -1090,6 +1097,7 @@ class SantecSweepTab:
                 self._show_progress(0.0)
             elif kind == "points":
                 self._live = kw["data"]
+                self._feed_power(kw["data"])
                 if sweep is self.shown and self._dirty is not True:
                     self._dirty = "live"
                 self._show_progress(kw["fraction"])
@@ -1098,6 +1106,7 @@ class SantecSweepTab:
             elif kind == "passdone":
                 self._live = None
                 self._live_artist = None
+                self._feed_power(kw["data"])
                 sweep.passes.append(kw["data"])
                 self._progress = (self._progress[0] + 1, 0.0)
                 self._show_progress(0.0, advance=False)
@@ -1108,6 +1117,17 @@ class SantecSweepTab:
             elif kind == "laser":
                 if kw["laser"]:
                     self.laser_text.configure(text=f"{kw['laser']} · {kw['wl']:.3f} nm")
+
+    def _feed_power(self, p):
+        """Give Power at objective the newest excitation reading: its own reads
+        pause while the sweep holds the DAQ."""
+        power = getattr(self.hub, "power", None)
+        y = p["data"].get(self.reference) if self.reference else None
+        if power is None or y is None or not len(y) or not hasattr(power, "sweep_reading"):
+            return
+        good = y[np.isfinite(y)]
+        if good.size:
+            power.sweep_reading(self.reference, float(np.mean(good[-3:])))
 
     def _show_progress(self, fraction, advance=True):
         done, _ = self._progress
@@ -1133,39 +1153,65 @@ class SantecSweepTab:
     def _show(self, sweep):
         self.shown = sweep
         self._live = None
-        names = list(sweep.channels)
-        self.show_ch.configure(values=names)
-        if self.show_ch.get() not in names:
-            # The first photodiode that isn't the reference, else the first.
-            pick = next((n for n in names if n != self.reference), names[0])
-            self.show_ch.set(pick)
+        self._fill_show(sweep)
         self._refresh_pick()
         self._update_buttons()
         self.redraw()
 
-    def _values(self, p, channel):
-        y = p["data"].get(channel)
-        if y is None:
-            return None
-        if self.ratio.get() and self.reference and channel != self.reference and self.reference in p["data"]:
-            ref = p["data"][self.reference]
-            with np.errstate(invalid="ignore", divide="ignore"):
-                y = np.where(np.abs(ref) > 1e-6, y / ref, np.nan)
-        return y
+    def _fill_show(self, sweep):
+        """Show dropdown (Kendall, 2026-12-14): "Col: <detector>", "Exc: <detector>",
+        and "Col / Exc" when both were recorded."""
+        col = next((n for n in sweep.channels if n == SNSPD or n in self.det_radios), None)
+        exc = self.reference if self.reference in sweep.channels else None
+        opts = []  # (label, key, kind)
+        if col:
+            opts.append((f"Col: {col}", col, "col"))
+        if exc:
+            opts.append((f"Exc: {exc}", exc, "exc"))
+        if col and exc:
+            opts.append(("Col / Exc", RATIO, "ratio"))
+        for n in sweep.channels:
+            if n not in (col, exc):
+                opts.append((n, n, n))
+        self._show_keys = {label: key for label, key, _ in opts}
+        self._show_kinds = {label: kind for label, _, kind in opts}
+        self.show_ch.configure(values=[o[0] for o in opts], width=max([12] + [len(o[0]) + 2 for o in opts]))
+        want = getattr(self, "_show_kind", "col")
+        pick = next((o[0] for o in opts if o[2] == want), opts[0][0] if opts else "")
+        self.show_ch.set(pick)
 
-    def _ylabel(self, channel):
+    def _show_picked(self):
+        self._show_kind = self._show_kinds.get(self.show_ch.get(), "col")
+        self.redraw()
+
+    def _key(self):
+        return self._show_keys.get(self.show_ch.get())
+
+    def _values(self, p, key):
+        if key == RATIO:
+            sw = self.shown
+            col = next((n for n in sw.channels if n == SNSPD or n in self.det_radios), None)
+            y, ref = p["data"].get(col), p["data"].get(self.reference)
+            if y is None or ref is None:
+                return None
+            with np.errstate(invalid="ignore", divide="ignore"):
+                return np.where(np.abs(ref) > 1e-6, y / ref, np.nan)
+        return p["data"].get(key)
+
+    def _ylabel(self, key):
         sw = self.shown
-        unit = sw.units.get(channel, "V") if sw else "V"
-        if self.ratio.get() and self.reference and channel != self.reference and sw and self.reference in sw.channels:
-            return f"{channel} / {self.reference} (collection / excitation)"
-        return f"{channel} ({unit})"
+        if key == RATIO:
+            col = next((n for n in sw.channels if n == SNSPD or n in self.det_radios), "")
+            return f"{col} / {self.reference} (Col / Exc)"
+        unit = sw.units.get(key, "V") if sw else "V"
+        return f"{key} ({unit})"
 
     def redraw(self):
         if self.fig is None:
             return
         # Keep a zoom made with the toolbar while the same plot is redrawn
         # (new points coming in); a new sweep, channel or view starts unzoomed.
-        key = (id(self.shown), self.show_ch.get(), self.view.get(), bool(self.ratio.get()))
+        key = (id(self.shown), self._key(), self.view.get())
         keep = None
         if key == getattr(self, "_drawn_key", None) and self.toolbar is not None \
                 and self.toolbar._nav_stack() is not None:
@@ -1180,7 +1226,7 @@ class SantecSweepTab:
         ax = self.ax
         ax.set_xlabel("Wavelength (nm)")
         sw = self.shown
-        channel = self.show_ch.get()
+        channel = self._key()
         passes = list(sw.passes) if sw else []
         live = getattr(self, "_live", None)
         if live is not None and sw is getattr(self, "sweep", None):
@@ -1210,10 +1256,10 @@ class SantecSweepTab:
         live = getattr(self, "_live", None)
         if line is None or live is None or self.view.get() != "lines" or self.fig is None:
             return False
-        key = (id(self.shown), self.show_ch.get(), self.view.get(), bool(self.ratio.get()))
+        key = (id(self.shown), self._key(), self.view.get())
         if key != getattr(self, "_drawn_key", None):
             return False
-        y = self._values(live, self.show_ch.get())
+        y = self._values(live, self._key())
         if y is None:
             return False
         line.set_data(live["wl"], y)

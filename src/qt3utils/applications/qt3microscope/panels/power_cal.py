@@ -117,6 +117,8 @@ class CalibratedPowerPanel:
         self._closing = False
         self.large = _load_large()
         self.last = {}  # name -> (volts, peak)
+        self._from_sweep = set()  # detectors the Santec sweep is feeding (it has the DAQ)
+        hub.power = self  # the Santec sweep tab feeds its PDA50B2 readings here
 
         settings = cal.load_settings()
         self.wavelengths = cal.load_last_wavelengths()
@@ -877,7 +879,9 @@ class CalibratedPowerPanel:
         except Exception:
             busy = False
         if busy:
-            self.section.set_summary("paused: a Santec sweep has the DAQ")
+            fed = ", ".join(sorted(self._from_sweep))
+            self.section.set_summary(f"{fed} from Santec sweep" if fed
+                                     else "paused: a Santec sweep has the DAQ")
         elif not self._waiting:  # skip a tick rather than queue up reads
             self._waiting = True
             channels = [d["channel"] for d in self.detectors]
@@ -885,6 +889,19 @@ class CalibratedPowerPanel:
                                lambda: read_burst(self.device, channels, self.samples, self.rate_hz),
                                self._done, quiet=True)
         self.section.after(self.interval_ms, self._tick)
+
+    def sweep_reading(self, name, volts):
+        """A reading taken by the Santec sweep while it holds the DAQ (the
+        panel's own reads are paused then), so the shown power stays live
+        instead of the last reading being reconverted at each new wavelength."""
+        if self._closing or name not in {d["name"] for d in self.detectors}:
+            return
+        self._from_sweep.add(name)
+        self.last[name] = (float(volts), abs(float(volts)))
+        self._show()
+
+    def sweep_done(self):
+        self._from_sweep.clear()
 
     def _done(self, ok, result):
         self._waiting = False
