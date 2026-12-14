@@ -80,6 +80,25 @@ QT3MICROSCOPE:
         - {name: TSL-1, ip: "192.168.0.96", switch_port: 1, socket_port: 5000}
         - {name: TSL-2, ip: "192.168.0.99", switch_port: 2, socket_port: 5000}
         - {name: TSL-3, ip: "192.168.0.98", switch_port: 3, socket_port: 5000}
+    # Santec sweep tab (simplified qt3santec Sweeps, 2026-12-14): photodiodes on
+    # the DAQ, read as one continuous task during a sweep (Power at objective
+    # pauses meanwhile). Channels as qt3santec's defaults. reference: true marks
+    # the laser-power photodiode the plot can divide by. The SNSPD (Step sweeps)
+    # is the scope's counter. Each sweep is saved as a CSV in the first
+    # reachable save_dirs entry (default M:\qt3microscope_santec), else
+    # Documents\qt3microscope_santec.
+    santec_sweep:
+      device: Dev1
+      daq_rate_hz: 10000
+      # Seconds between plot updates while a pass runs (only the running
+      # line is moved, so short is cheap; raise it if the window feels slow).
+      live_plot_s: 1.0
+      detectors:
+        # path: photodiode = behind the flip mirrors, on the same path as the
+        # SNSPD, so only one of the two can be recorded (Kendall, 2026-12-14),
+        # and Start moves the mirrors there when automatic mirrors are on.
+        - {name: PDA10CS2, channel: ai1, label: "PDA10CS2 (mirror path)", path: photodiode}
+        - {name: PDA50B2, channel: ai2, label: "PDA50B2 (laser power)", reference: true}
     # Snapshots go to the first reachable snapshot_dirs entry (default: the
     # M drive, M:\qt3microscope_camera or \\host-m.coral.uw.edu\mhome\...),
     # else Documents\qt3microscope_camera. Add e.g. snapshot_dirs: ['M:\my_folder'].
@@ -175,6 +194,9 @@ QT3MICROSCOPE:
       auto:
         camera: {M6: up}
         counter: {M6: down, M7: up}
+        # Santec sweep recording the mirror-path photodiode (PDA10CS2), as the
+        # "Laser - Photodiode" preset without M8 (Kendall, 2026-12-14).
+        photodiode: {M5: up, M6: down, M7: down}
       # Presets sorted by excitation, VQLM-style labels (Kendall, 2026-11-30):
       # the four Laser presets first, then the four WL (white light) ones.
       # M8 picks the excitation (down = laser, up = WL); M5, M6 and M7 pick

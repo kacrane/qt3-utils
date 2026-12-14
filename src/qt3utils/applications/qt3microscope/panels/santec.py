@@ -86,6 +86,7 @@ class SantecPanel:
         self._closing = False
         self._tried = False
         self._poll_job = None
+        self.sweeping = False  # the Santec sweep tab is driving the lasers
         # Latest readback of the routed laser, for the power panel and the chip:
         # {"laser": "TSL-2", "wavelength_nm": 1550.0, "power": 1.0, "power_unit": "dBm",
         #  "on": True, "time": epoch}
@@ -227,7 +228,7 @@ class SantecPanel:
 
     def _update_controls(self):
         on = self.connected()
-        ready = on and not self._busy
+        ready = on and not self._busy and not self.sweeping
         for w in (self.wl_btn, self.pw_btn):
             w.configure(state="normal" if ready else "disabled")
         self.out_btn.configure(state="normal" if ready else "disabled")
@@ -239,7 +240,7 @@ class SantecPanel:
             self._auto_gear = False
             self.section.show_settings(False)
         self.connect_btn.configure(state="disabled" if (on or self._busy) else "normal")
-        self.disconnect_btn.configure(state="normal" if (on and not self._busy) else "disabled")
+        self.disconnect_btn.configure(state="normal" if ready else "disabled")
         self.conn_dot.itemconfigure(self._dot, fill=GREEN if on else GRAY)
         if on:
             n = len(self.ctrl.lasers)
@@ -434,7 +435,9 @@ class SantecPanel:
         self._poll_job = None
         if self._closing or not self.connected():
             return
-        if not self._busy and self.worker.pending() == 0:
+        if self.sweeping:  # the sweep updates self.reading; just show it
+            self._show_summary()
+        elif not self._busy and self.worker.pending() == 0:
             def ok(reading):
                 self.reading = reading
             self._submit("read", self._read, ok, quiet=True)

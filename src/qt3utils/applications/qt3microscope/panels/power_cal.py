@@ -877,7 +877,7 @@ class CalibratedPowerPanel:
         except Exception:
             busy = False
         if busy:
-            self.section.set_summary("paused: qt3santec sweep has the DAQ")
+            self.section.set_summary("paused: a Santec sweep has the DAQ")
         elif not self._waiting:  # skip a tick rather than queue up reads
             self._waiting = True
             channels = [d["channel"] for d in self.detectors]

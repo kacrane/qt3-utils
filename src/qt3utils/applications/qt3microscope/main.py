@@ -759,6 +759,7 @@ class MicroscopeWindow:
         if getattr(self, "xy_box", None) is not None:
             self.xy_box.piezo_panel = getattr(self, "stage_panel", None)  # for the joystick chip
         self._attach_scan_tabs(hw)
+        self._attach_santec_sweep_tab(hw)
         self._attach_camera_tab(hw)
         self._attach_auto_mirrors()
         for key, chip in self.chips.items():
@@ -884,6 +885,29 @@ class MicroscopeWindow:
                 self._tab_failed(name, e)
         if hasattr(self, "image_tab") and line_name in self.tab_pages:
             self.image_tab.on_optimize = lambda: self.tabs.select(self.tab_pages[line_name])
+
+    def _attach_santec_sweep_tab(self, hw):
+        """Santec sweep tab (simplified from qt3santec's Sweeps, 2026-12-14): needs
+        the Santec drawer panel; the photodiodes are in hardware: santec_sweep:,
+        and the SNSPD is the scope's counter (through the scan engine)."""
+        name = "Santec sweep"
+        if name not in self.tab_pages or "santec_sweep" not in hw:
+            return
+        try:
+            santec = getattr(self, "santec_panel", None)
+            if santec is None:
+                raise RuntimeError("the Santec sweep tab needs the Santec drawer section")
+            from qt3utils.applications.qt3microscope.panels.santec_sweep import SantecSweepTab
+            page = self.tab_pages[name]
+            for child in page.winfo_children():
+                child.destroy()
+            engine = getattr(self, "scan_engine", None)
+            self.santec_sweep_tab = SantecSweepTab(page, self.hub, hw["santec_sweep"], santec=santec,
+                                                   scope_cfg=hw.get("scope") if engine is not None else None,
+                                                   engine=engine, scale=self.scale)
+        except Exception as e:
+            logger.exception("Santec sweep tab failed to start")
+            self._tab_failed(name, e)
 
     def _tab_failed(self, name, err):
         page = self.tab_pages[name]
