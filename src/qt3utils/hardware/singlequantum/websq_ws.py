@@ -77,6 +77,7 @@ class CountsWebSocket:
         s = socket.create_connection((self.host, self.port), timeout=self.timeout)
         key = base64.b64encode(os.urandom(16)).decode()
         s.sendall((f"GET {self.path} HTTP/1.1\r\nHost: {self.host}:{self.port}\r\n"
+                   f"Origin: http://{self.host}\r\n"
                    f"Upgrade: websocket\r\nConnection: Upgrade\r\n"
                    f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
         head = b""

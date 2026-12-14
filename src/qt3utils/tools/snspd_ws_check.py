@@ -77,14 +77,51 @@ def report(label, frames):
         print(line)
 
 
+def raw(host, port, path, seconds):
+    """Print the first messages a websocket sends, and how often they come."""
+    print(f"Websocket ws://{host}:{port}{path}")
+    ws = CountsWebSocket(host, port, path=path)
+    print(f"  {ws.connect()}")
+    t0 = time.perf_counter()
+    times, kinds = [], defaultdict(int)
+    try:
+        for payload in ws.frames():
+            now = time.perf_counter() - t0
+            times.append(now)
+            try:
+                text = payload.decode("utf-8")
+                msg = json.loads(text)
+                kind = msg.get("type") or msg.get("cmd") or msg.get("label") or msg.get("command") \
+                    if isinstance(msg, dict) else type(msg).__name__
+            except (UnicodeDecodeError, ValueError):
+                text, kind = f"<{len(payload)} binary bytes> {payload[:64].hex()}", "binary"
+            kinds[str(kind)] += 1
+            if len(times) <= 25:
+                print(f"  {1e3 * now:8.1f} ms  {text[:400]}")
+            if now >= seconds:
+                break
+    finally:
+        ws.close()
+    if len(times) > 1:
+        dt = [b - a for a, b in zip(times, times[1:])]
+        print(f"  {len(times)} messages in {times[-1]:.2f} s, spacing median {1e3 * statistics.median(dt):.1f} ms")
+    print(f"  message kinds: {dict(kinds)}")
+    print("Copy everything above into the thread.")
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--host", default="3.3.44.57")
     ap.add_argument("--port", type=int, default=80)
     ap.add_argument("--seconds", type=float, default=3.0)
+    ap.add_argument("--raw-path", default=None,
+                    help="only connect to this websocket path (e.g. /websocket) and print what it sends")
     ap.add_argument("--int-times", type=int, nargs="*", default=[], help="integration times to try, ms")
     args = ap.parse_args(argv)
 
+    if args.raw_path:
+        return raw(args.host, args.port, args.raw_path, args.seconds)
     print(f"WebSQ websocket check, {args.host}:{args.port}")
     settings = None
     for method in ("getBackend", "getSettings", "getDevices"):
