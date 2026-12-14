@@ -198,10 +198,45 @@ class ScanController:
         # Create a buffer for the data
         output = np.zeros(shape=n_pixels)
 
+        # Keep the axis output open for the whole row (writes ~1 ms, not ~11 ms).
+        held = False
+        if hasattr(axis_controller, 'hold_open'):
+            try:
+                axis_controller.hold_open()
+                held = True
+            except Exception as e:
+                logger.warning(f'Could not hold the axis output open, writing per pixel: {e!r}')
+
         # Then iterate through the positions
         row_start = time.perf_counter()
         move_total = read_total = 0.0
         done = 0
+        skipped = 0
+        try:
+            self._scan_pixels(axis_controller, positions, output, fresh_read)
+        finally:
+            if held:
+                axis_controller.release()
+        move_total, read_total, done, skipped = self._row_stats
+        row_time = time.perf_counter() - row_start
+        if done:
+            logger.info(f'Row completed: {row_time:.2f}s for {done} pixels '
+                        f'(per pixel: move {1e3 * move_total / done:.1f} ms, '
+                        f'counts {1e3 * read_total / done:.1f} ms, '
+                        f'pixel time {1e3 * sample_time:.1f} ms'
+                        + (f', {skipped / done:.2f} lines skipped' if fresh_read is not None else '') + ')')
+
+        # Set the scanning flag
+        self.scanning = False
+
+        # Return the buffered output
+        return output
+
+    def _scan_pixels(self, axis_controller, positions, output, fresh_read):
+        """Move to each position and read its counts; totals in self._row_stats."""
+        move_total = read_total = 0.0
+        done = skipped = 0
+        self._row_stats = (move_total, read_total, done, skipped)
         for index, position in enumerate(positions):
             # Stop early if requested (e.g. scan window was closed)
             if self.stop_scan:
@@ -216,6 +251,7 @@ class ScanController:
             # Get the counts
             if fresh_read is not None:
                 counts = fresh_read()
+                skipped += self.counter_controller.last_sample_info.get('skipped', 0)
             else:
                 counts = self.counter_controller.sample_batch_counts()
             read_total += time.perf_counter() - read_start
@@ -223,19 +259,7 @@ class ScanController:
 
             # Store in the buffer
             output[index] = counts
-
-        row_time = time.perf_counter() - row_start
-        if done:
-            logger.info(f'Row completed: {row_time:.2f}s for {done} pixels '
-                        f'(per pixel: move {1e3 * move_total / done:.1f} ms, '
-                        f'counts {1e3 * read_total / done:.1f} ms, '
-                        f'pixel time {1e3 * sample_time:.1f} ms)')
-
-        # Set the scanning flag
-        self.scanning = False
-
-        # Return the buffered output
-        return output
+            self._row_stats = (move_total, read_total, done, skipped)
 
     def scan_image(self,
                    axis_1: str,

@@ -80,6 +80,7 @@ class NidaqVoltageController:
         self.max_voltage = max_voltage
         self.settling_time_in_seconds = move_settle_time
         self.last_write_value = None
+        self._held_task = None  # open AO task kept between writes (see hold_open)
 
     def configure(self, config_dict: dict) -> None:
         '''
@@ -156,17 +157,44 @@ class NidaqVoltageController:
             # Validate the voltage
             self.validate_value(voltage)
             
-            # Open an nidaq task and write the voltage to the channel
-            with nidaqmx.Task() as task:
-                task.ao_channels.add_ao_voltage_chan(self.device_name + '/' + self.write_channel)
-                task.write(voltage)
-                # Save the last write value
-                self.last_write_value = voltage
+            if self._held_task is not None:
+                # A scan row holds the task open: a write takes ~1 ms instead
+                # of ~11 ms for creating and closing a task each time.
+                self._held_task.write(voltage)
+            else:
+                # Open an nidaq task and write the voltage to the channel
+                with nidaqmx.Task() as task:
+                    task.ao_channels.add_ao_voltage_chan(self.device_name + '/' + self.write_channel)
+                    task.write(voltage)
+            # Save the last write value
+            self.last_write_value = voltage
         # Wait at new position if desired
         if self.settling_time_in_seconds > 0:
             time.sleep(self.settling_time_in_seconds)
         # Log value
         self.logger.debug(f'Moved controller to {self.last_write_value}')
+
+    def hold_open(self) -> None:
+        """Keep one AO task open for the following writes (e.g. during a scan
+        row). Call release() afterwards so other programs can use the channel."""
+        if self._held_task is not None:
+            return
+        task = nidaqmx.Task()
+        try:
+            task.ao_channels.add_ao_voltage_chan(self.device_name + '/' + self.write_channel)
+        except Exception:
+            task.close()
+            raise
+        self._held_task = task
+
+    def release(self) -> None:
+        """Close the task hold_open() kept (does nothing if none)."""
+        task, self._held_task = self._held_task, None
+        if task is not None:
+            try:
+                task.close()
+            except Exception as e:
+                self.logger.warning(f'Closing the held AO task failed: {e!r}')
 
     def validate_value(self, voltage: float) -> None:
         '''

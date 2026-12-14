@@ -240,10 +240,13 @@ class WebSqTimedCounter:
             chosen.reverse()
             return chosen[:k]
 
+        last_before = self._reader.last_seq()
         chosen = self._reader.wait_for(pick, self._timeout(k + 1))
+        # Lines that arrived after the call but started too early (during the move).
+        skipped = max(0, chosen[0].seq - last_before - 1)
         self._cursor = max(self._cursor, chosen[-1].seq)
         total = sum(self._value(ln) for ln in chosen) * self._scale()
-        self.last_sample_info = {"wait_s": chosen[-1].arrival - t_call, "lines": k,
+        self.last_sample_info = {"wait_s": chosen[-1].arrival - t_call, "lines": k, "skipped": skipped,
                                  "line_period_ms": self.line_period_ms}
         return float(total)
 
