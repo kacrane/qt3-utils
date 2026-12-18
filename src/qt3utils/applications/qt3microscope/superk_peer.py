@@ -256,7 +256,7 @@ class PeerListener:
                 self._control = control_running()
                 self._holds = control_holds(self.laser_ip, self.laser_port) if self.laser_ip else None
             except Exception:
-                pass
+                logger.debug("NKT CONTROL check failed", exc_info=True)
             for _ in range(CONTROL_CHECK_S * 2):
                 if self._stop:
                     return

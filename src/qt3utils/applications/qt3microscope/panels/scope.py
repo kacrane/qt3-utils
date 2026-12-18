@@ -337,7 +337,7 @@ class ScopePanel:
                 try:
                     self.counter.sample_batch_counts()
                 except Exception:
-                    pass
+                    logger.debug("scope: draining old counts failed", exc_info=True)
         t0 = self.data_x[-1] if self.data_x else 0.0
         return time.time() - t0  # time origin so the trace continues after a pause
 

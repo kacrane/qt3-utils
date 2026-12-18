@@ -952,6 +952,7 @@ class CameraTab:
                 st.refresh_positions()
             return {ax.get("label", str(i)): p for i, (ax, p) in enumerate(zip(st.axes, st.positions))}
         except Exception:
+            logger.debug("Snapshot: no stage positions", exc_info=True)
             return None
 
     def snapshot(self):

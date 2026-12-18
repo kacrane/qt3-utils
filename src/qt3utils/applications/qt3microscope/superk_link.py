@@ -39,8 +39,8 @@ def _save_superk_connected(on):
     try:
         from qt3utils.powercal import calibration as cal
         cal.update_settings({SUPERK_STATE_KEY: bool(on)})
-    except Exception:
-        pass
+    except Exception as e:  # only the reconnect at next launch depends on it
+        logger.warning("Could not save the SuperK connected state: %r", e)
 
 
 def was_connected():
@@ -49,6 +49,7 @@ def was_connected():
         from qt3utils.powercal import calibration as cal
         return bool(cal.load_settings().get(SUPERK_STATE_KEY))
     except Exception:
+        logger.debug("Could not read the SuperK connected state", exc_info=True)
         return False
 
 
@@ -489,7 +490,7 @@ class SuperKLink:
             try:
                 self.control.close().result(timeout=3)
             except Exception:
-                pass
+                logger.debug("SuperK link close failed", exc_info=True)
 
 
 def get_link(hub, widget, connection=None, setup=""):

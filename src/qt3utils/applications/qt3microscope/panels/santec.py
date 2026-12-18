@@ -332,7 +332,7 @@ class SantecPanel:
                 try:
                     ctrl.close()
                 except Exception:
-                    pass
+                    logger.debug("Santec close after a failed connect failed", exc_info=True)
                 raise
             self.ctrl = ctrl
             unit = "dBm"
@@ -340,7 +340,7 @@ class SantecPanel:
                 if ctrl.active_laser is not None:
                     unit = "mW" if ctrl.active_laser["obj"].query(":POW:UNIT?").strip().lstrip("+") == "1" else "dBm"
             except Exception:
-                pass
+                logger.debug("Santec power unit query failed; assuming dBm", exc_info=True)
             self._unit = unit
             return msg, self._read()
 

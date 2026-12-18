@@ -242,8 +242,9 @@ class SweepRun:
             if s["mode"] == "continuous" and self.laser is not None:
                 try:
                     self.ctrl.stop_continuous_sweep(self.laser)
-                except Exception:
-                    pass
+                except Exception as e:  # the laser may still be sweeping: say so
+                    logger.warning("Could not stop the continuous sweep on %s: %r",
+                                   self.laser.get("name", "the laser"), e)
             if self.ai is not None:
                 try:
                     self.ai.stop()
@@ -274,7 +275,7 @@ class SweepRun:
         try:
             c.drain_buffered_counts()
         except Exception:
-            pass
+            logger.debug("SNSPD drain before a step failed", exc_info=True)
         c.sample_batch_counts()  # partly before the move
         return float(c.sample_batch_counts()) / self.count_period
 

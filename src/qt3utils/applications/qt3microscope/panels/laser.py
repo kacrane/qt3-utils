@@ -266,4 +266,4 @@ class LaserPanel:
         try:
             self.client.close()
         except Exception:
-            pass
+            logger.debug("laser client close failed", exc_info=True)
