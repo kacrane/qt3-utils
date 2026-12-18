@@ -111,8 +111,8 @@ def read_burst(device, channels, samples, rate_hz, v_range=(-10.0, 10.0)):
 
 class CalibratedPowerPanel:
     def __init__(self, section, hub, cfg, set_status=None, on_layout=None):
-        from qt3utils.applications.qt3power import calibration as cal
-        from qt3utils.applications.qt3power.paths import DEFAULT_PATH_CONFIG, PathModel
+        from qt3utils.powercal import calibration as cal
+        from qt3utils.powercal.paths import DEFAULT_PATH_CONFIG, PathModel
 
         self.cal = cal
         self.section = section
@@ -889,7 +889,7 @@ class CalibratedPowerPanel:
         if not self.running or self._closing:
             return
         try:
-            from qt3utils.applications.qt3_daq_busy_marker import santec_daq_busy
+            from qt3utils.hardware.nidaq.busy_marker import santec_daq_busy
             busy = santec_daq_busy()
         except Exception:
             busy = False

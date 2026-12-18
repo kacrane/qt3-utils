@@ -345,7 +345,7 @@ class MicrostagePanel(ttk.Frame):
 
         def job():
             mod = importlib.import_module(self.cfg.get(
-                "import_path", "qt3utils.applications.qt3move.microstage.encoderless_wrapper"))
+                "import_path", "qt3utils.hardware.mcl.encoderless_wrapper"))
             conf = dict(self.limits)
             conf["velocity"] = float(self.cfg.get("velocity", 0.5))
             stage = getattr(mod, self.cfg.get("class_name", "EncoderlessMicrostage"))(conf)

@@ -227,7 +227,7 @@ QT3MICROSCOPE:
     # The stage has no encoders: the last position, whether it was homed and
     # the Lock state are kept in ~/.qt3utils/qt3microscope_microstage_TQLM.json.
     microstage:
-      import_path: qt3utils.applications.qt3move.microstage.encoderless_wrapper
+      import_path: qt3utils.hardware.mcl.encoderless_wrapper
       class_name: EncoderlessMicrostage
       velocity: 0.5
       step: 10

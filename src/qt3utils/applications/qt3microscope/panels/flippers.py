@@ -76,7 +76,7 @@ def save_state(levels, last_action, names=None):
 
 class FlippersPanel:
     def __init__(self, section, hub, cfg, set_status=None):
-        from qt3utils.applications.qt3mirror.config import load_flipper_config_dict
+        from qt3utils.hardware.flipper_config import load_flipper_config_dict
         self.section = section
         self.hub = hub
         self.worker = hub.worker("daq")

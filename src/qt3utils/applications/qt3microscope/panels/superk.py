@@ -63,7 +63,7 @@ def min_bandwidth_nm(center_nm):
 
 def _seed_mhz():
     try:
-        from qt3utils.applications.qt3power.superk import SEED_REP_RATE_MHZ
+        from qt3utils.hardware.nkt.superk import SEED_REP_RATE_MHZ
         return float(SEED_REP_RATE_MHZ)
     except Exception:
         return 78.0

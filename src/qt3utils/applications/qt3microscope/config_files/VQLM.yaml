@@ -95,7 +95,7 @@ QT3MICROSCOPE:
           Laser: {options: [532nm, SuperK], default: 532nm}
           # Swappable dichroic (Kendall 2026-12-02). Calibrations are kept per dichroic.
           # The excitation reflects off it toward the objective. Without a curve file
-          # in qt3power/optics/ an optic counts as 100% (no rescaling between dichroics).
+          # in powercal/optics/ an optic counts as 100% (no rescaling between dichroics).
           Dichroic: {options: [LP03-532RE-25, FF495-Di03, DMLP425], default: LP03-532RE-25}
         detectors:
           PDA100A2: {modes: {Dichroic: reflect}}

@@ -37,7 +37,9 @@ class SnspdTemperature:
         self.hub = hub
         self.chip = chip
         self.cfg = cfg or {}
-        self.host = self.cfg.get("host", "3.3.44.57")
+        self.host = self.cfg.get("host")  # from the profile (hardware: snspd_temperature: host:)
+        if not self.host:
+            raise ValueError("snspd_temperature: needs host: (the SNSPD driver's address)")
         self.port = int(self.cfg.get("control_port", 12000))
         self.limit = float(self.cfg.get("yellow_above_k", 2.5))
         self.red_limit = float(self.cfg.get("red_above_k", 5.0))

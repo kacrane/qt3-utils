@@ -345,7 +345,10 @@ def _main(argv):
             print("Stopped.")
         return 0
     if len(argv) >= 1 and argv[0] == "control":
-        ip = argv[1] if len(argv) >= 2 else "3.3.44.56"
+        if len(argv) < 2:
+            print("usage: control <SuperK IP address>  (as in the profile's superk: laser_ip:)")
+            return 2
+        ip = argv[1]
         t0 = time.perf_counter()
         running = control_running()
         holds = control_holds(ip)

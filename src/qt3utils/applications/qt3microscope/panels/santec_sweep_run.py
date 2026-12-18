@@ -179,7 +179,7 @@ class SweepRun:
     def route(self, laser):
         if self.ctrl.active_laser is not laser:
             if self.ctrl.active_laser is not None:
-                self.ctrl._write_output(self.ctrl.active_laser, False)
+                self.ctrl.write_output(self.ctrl.active_laser, False)
             self.ctrl.route_switch(laser)
 
     LASER_ON_SETTLE_S = 1.0  # after a laser's output comes on (or a laser switch)
@@ -195,7 +195,7 @@ class SweepRun:
         else:
             self.route(laser)
             laser["obj"].write(f":WAV {wl}")
-            self.ctrl._ensure_output_on(laser)
+            self.ctrl.ensure_output_on(laser)
         if self.ctrl.active_laser is not before or not was_on:
             self.sleep_until(time.perf_counter() + self.LASER_ON_SETTLE_S)
             return True
@@ -208,7 +208,7 @@ class SweepRun:
     def run(self):
         s = self.s
         try:
-            from qt3utils.applications.qt3_daq_busy_marker import (clear_santec_daq_busy,
+            from qt3utils.hardware.nidaq.busy_marker import (clear_santec_daq_busy,
                                                                    mark_santec_daq_busy)
         except Exception:  # pragma: no cover
             mark_santec_daq_busy = clear_santec_daq_busy = lambda: None

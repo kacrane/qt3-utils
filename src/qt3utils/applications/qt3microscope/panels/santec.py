@@ -2,9 +2,10 @@
 Santec panel: the TQLM's Santec TSL lasers behind the OSU-110 optical switch.
 
 Same laser control as the standalone qt3santec app's Initialization and
-Manual Control parts, placed in a drawer section, and driven by qt3santec's
-own SantecController (so the laser choice, the :ROUT switch routing and the
-legacy command mode are exactly qt3santec's):
+Manual Control parts, placed in a drawer section, and driven by the same
+SantecController qt3santec uses (qt3utils.hardware.santec.tsl, with the
+addresses from the profile), so the laser choice, the :ROUT switch routing
+and the legacy command mode are exactly qt3santec's:
 
 - Connect / Disconnect. Disconnecting (and closing the window) turns the
   laser output off, as closing qt3santec does.
@@ -66,7 +67,6 @@ class SantecPanel:
         self.worker = hub.worker("santec")
         self.set_status = set_status or (lambda value, color=GRAY, color2=None: None)
         self.ctrl = None
-        self._qs = None  # the qt3santec module
         self._busy = False
         self._closing = False
         self._tried = False
@@ -86,30 +86,17 @@ class SantecPanel:
 
     # -- configuration -----------------------------------------------------
     def _laser_configs(self):
-        lasers = self.cfg.get("lasers")
-        if lasers:
-            return [{"name": l["name"], "ip": l["ip"], "switch_port": int(l["switch_port"]),
-                     "socket_port": int(l.get("socket_port", 5000))} for l in lasers]
-        try:
-            from qt3utils.applications.qt3santec import main as qs
-            return [dict(c) for c in qs.LASER_CONFIG]
-        except Exception:
-            return []
+        """The lasers from the profile (santec: lasers:)."""
+        return [{"name": l["name"], "ip": l["ip"], "switch_port": int(l["switch_port"]),
+                 "socket_port": int(l.get("socket_port", 5000))} for l in self.cfg.get("lasers") or []]
 
-    def _module(self):
-        """qt3santec's module, with the profile's addresses put in."""
-        if self._qs is None:
-            from qt3utils.applications.qt3santec import main as qs
-            self._qs = qs
-        qs = self._qs
+    def _make_controller(self):
+        """The Santec driver with the profile's addresses (santec: switch:, lasers:)."""
+        from qt3utils.hardware.santec.tsl import SantecController
         sw = self.cfg.get("switch") or {}
-        if sw.get("ip"):
-            qs.SWITCH_IP = sw["ip"]
-        if sw.get("port"):
-            qs.SWITCH_PORT = int(sw["port"])
-        if self.cfg.get("lasers"):
-            qs.LASER_CONFIG[:] = self._laser_configs()
-        return qs
+        if not sw.get("ip") or not self.cfg.get("lasers"):
+            raise ValueError("the profile's santec: section needs switch: {ip, port} and lasers:")
+        return SantecController(sw["ip"], int(sw.get("port", 5020)), self._laser_configs())
 
     # -- GUI ---------------------------------------------------------------
     def _build(self, body):
@@ -332,14 +319,13 @@ class SantecPanel:
         if self.connected() or self._closing:
             return
         self._tried = True
-        try:
-            qs = self._module()
-        except Exception as e:  # pyvisa, nidaqmx or scipy missing
-            self._say(f"Could not load qt3santec: {e!r}", problem=True)
+        sw = self.cfg.get("switch") or {}
+        if not sw.get("ip") or not self.cfg.get("lasers"):
+            self._say("The profile's santec: section needs switch: {ip, port} and lasers:.", problem=True)
             return
 
         def job():
-            ctrl = qs.SantecController()
+            ctrl = self._make_controller()  # on the worker: loading VISA can take a moment
             try:
                 msg = ctrl.connect()
             except Exception:

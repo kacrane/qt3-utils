@@ -204,7 +204,7 @@ class ScanEngine:
     def ctrl(self):
         """The ScanController (call on the DAQ worker)."""
         if self.controller is None:
-            from qt3utils.applications.qt3scan.application_controller import ScanController
+            from qt3utils.scanning.scan_controller import ScanController
             from qt3utils.applications.qt3microscope.counters import make_counter
             # The same photon counter as the scope: SPCM on the DAQ or the SNSPD.
             counter = make_counter(self.counter_cfg, 1.0)

@@ -3,7 +3,7 @@
 # Merged at load time into the application root (e.g. QDLMOVE, QT3SCAN).
 
 Microstage:
-  import_path : qt3utils.applications.qt3move.microstage.encoderless_wrapper
+  import_path : qt3utils.hardware.mcl.encoderless_wrapper
   class_name  : EncoderlessMicrostage
   configure :
     x_min: 0.0

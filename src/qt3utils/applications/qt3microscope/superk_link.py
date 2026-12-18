@@ -37,7 +37,7 @@ RETRY_MS = 3000  # a failed Connect tries once more after this (the 2nd try ofte
 
 def _save_superk_connected(on):
     try:
-        from qt3utils.applications.qt3power import calibration as cal
+        from qt3utils.powercal import calibration as cal
         cal.update_settings({SUPERK_STATE_KEY: bool(on)})
     except Exception:
         pass
@@ -46,7 +46,7 @@ def _save_superk_connected(on):
 def was_connected():
     """True if the SuperK was connected when the window last closed."""
     try:
-        from qt3utils.applications.qt3power import calibration as cal
+        from qt3utils.powercal import calibration as cal
         return bool(cal.load_settings().get(SUPERK_STATE_KEY))
     except Exception:
         return False
@@ -68,7 +68,7 @@ class SuperKLink:
     """
 
     def __init__(self, widget, connection=None, setup="", hub=None):
-        from qt3utils.applications.qt3power import superk
+        from qt3utils.hardware.nkt import superk
         self._widget = widget
         self.hub = hub
         conn = dict(connection or {})
@@ -77,7 +77,9 @@ class SuperKLink:
         listen = conn.pop("listen", True)
         self.peer_port = int(conn.pop("peer_port", 50557))
         sim = str(conn.get("laser_ip", "")).upper() == "SIM"
-        self.laser_ip = None if sim else str(conn.get("laser_ip", "3.3.44.56"))
+        if not sim and not conn.get("laser_ip"):
+            raise ValueError("the profile's superk: entry needs laser_ip: (the SuperK's address, or SIM)")
+        self.laser_ip = None if sim else str(conn["laser_ip"])
         self.laser_port = int(conn.get("laser_port", 10001))
         self.control = (superk.SimulatedSuperKFilterControl if sim else superk.SuperKFilterControl)(conn)
         self.state = None

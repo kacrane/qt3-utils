@@ -490,7 +490,7 @@ class CalibrateTab:
 
     # -- meter -----------------------------------------------------------------
     def toggle_meter(self):
-        from qt3utils.applications.qt3power.pm100d import MeterWorker, PM100D, SimulatedPM100D
+        from qt3utils.hardware.thorlabs.pm100d import MeterWorker, PM100D, SimulatedPM100D
         if self.meter is not None:
             self.meter.close()
             self.meter = None
@@ -931,7 +931,7 @@ class CalibrateTab:
         if self.current_key() != self.key:
             messagebox.showerror("Sweep", self.lbl_hint.cget("text"), parent=self.win)
             return
-        from qt3utils.applications.qt3power.main import parse_number_list, parse_wavelength_list
+        from qt3utils.powercal.sweep_lists import parse_number_list, parse_wavelength_list
         try:
             wls = parse_wavelength_list(self.ent_sweep_wl.get())
             fracs = parse_number_list(self.ent_sweep_p.get())

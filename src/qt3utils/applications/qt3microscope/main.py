@@ -720,7 +720,9 @@ class MicroscopeWindow:
         from qt3utils.applications.qt3microscope.panels.laser import LaserPanel
         from qt3utils.hardware.qickdawg.client import QickDawgClient
         q = hw["qickdawg"]
-        client = QickDawgClient(host=q.get("host", "192.168.2.99"), port=q.get("port", 8888),
+        if not q.get("host"):
+            raise ValueError("the profile's qickdawg: entry needs host: (the board's address)")
+        client = QickDawgClient(host=q["host"], port=q.get("port", 8888),
                                 server_name=q.get("server_name", "myqick"),
                                 timeout_s=q.get("timeout_s", 10),
                                 laser_settings=hw.get("laser"))
