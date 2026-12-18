@@ -26,7 +26,6 @@ Run:  python -m qt3utils.applications.qt3microscope.main
 """
 
 import argparse
-import json
 import logging
 import os
 import sys
@@ -45,6 +44,7 @@ from qt3utils.applications.qt3microscope.hub import Hub
 from qt3utils.applications.qt3microscope.widgets import (CollapsibleSection, ScrollableFrame,
                                                          StatusChip, ToolTip, XYMicrometerBox)
 from qt3utils.applications.qt3microscope import prefs as prefs_mod
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope import theme
 from qt3utils.applications.qt3microscope.theme import C
 
@@ -64,9 +64,7 @@ APP_ID = "QT3.Microscope"  # Windows taskbar ID; must match make_desktop_shortcu
 # Window state (step 8): size, drawer width, folded sections and popped-out
 # windows. The size and drawer width always come back; the folded sections,
 # popped-out windows and open tab only if the program reopens within
-# RESTORE_WITHIN_S, otherwise the profile defaults apply.
-STATE_DIR = os.path.join(os.path.expanduser("~"), ".qt3utils")
-RESTORE_WITHIN_S = 2 * 3600
+# statefiles.RESTORE_WITHIN_S, otherwise the profile defaults apply.
 STATE_SAVE_EVERY_MS = 60_000
 
 LOG_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope.log")
@@ -115,7 +113,7 @@ class MicroscopeWindow:
         self.popped = {}        # drawer section key -> placeholder left in the drawer
         # Pixel sizes below are written for a 96 dpi screen; scale them to this one.
         self.scale = max(1.0, window.winfo_fpixels("1i") / 96.0)
-        self.state_path = os.path.join(STATE_DIR, f"qt3microscope_window_{self.setup}.json")
+        self.state_file = f"qt3microscope_window_{self.setup}.json"
         self.saved, self.recent = self._load_state()
 
         window.title(profile.get("title", f"QT3 Microscope — {self.setup}"))
@@ -571,7 +569,7 @@ class MicroscopeWindow:
 
     # ----- saved window state (step 8) -------------------------------------
     def _fresh_start(self):
-        """The window reopened after more than RESTORE_WITHIN_S (or for the
+        """The window reopened after more than statefiles.RESTORE_WITHIN_S (or for the
         first time): open the profile's fresh_start tab and put the flip
         mirrors in its preset (VQLM: Camera tab, "WL - Camera", 2026-12-02)."""
         fresh = self.profile.get("fresh_start") or {}
@@ -590,15 +588,8 @@ class MicroscopeWindow:
     def _load_state(self):
         """Returns (saved state, whether it is recent enough to restore the
         folded sections, popped-out windows and open tab)."""
-        try:
-            with open(self.state_path, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-        except (OSError, ValueError):
-            return {}, False
-        if not isinstance(saved, dict):
-            return {}, False
-        age = time.time() - float(saved.get("saved_at", 0))
-        return saved, 0 <= age <= RESTORE_WITHIN_S
+        saved = statefiles.load(self.state_file)
+        return saved, statefiles.is_recent(saved.get("saved_at", 0))
 
     def _start_open(self, key, default):
         if self.recent and key in self.saved.get("open", {}):
@@ -661,12 +652,8 @@ class MicroscopeWindow:
     def save_state(self):
         try:
             state = self._collect_state()
-            os.makedirs(STATE_DIR, exist_ok=True)
-            tmp = self.state_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(state, f, indent=1)
-            os.replace(tmp, self.state_path)
-            self.saved = state
+            if statefiles.save(self.state_file, state, what="window state"):
+                self.saved = state
         except Exception as e:  # never let a state file stop the program or its closing
             logger.warning("could not save window state: %r", e)
 
@@ -732,11 +719,13 @@ class MicroscopeWindow:
                 self._panel_failed("superk", e)
         if "power" in self.sections and "power" in hw:
             try:
-                if hw["power"].get("model") == "qt3power":  # TQLM: qt3power's calibrations and optics
-                    from qt3utils.applications.qt3microscope.panels.power_cal import (
-                        CalibratedPowerPanel as PowerPanel)
-                else:
-                    from qt3utils.applications.qt3microscope.panels.power import PowerPanel
+                # Both setups use qt3power's calibrations (model: qt3power). The
+                # older fixed-polynomial panel (panels/power.py) was removed 2026-12-18.
+                if hw["power"].get("model", "qt3power") != "qt3power":
+                    raise RuntimeError(f"unknown power model {hw['power'].get('model')!r}; "
+                                       "use model: qt3power")
+                from qt3utils.applications.qt3microscope.panels.power_cal import (
+                    CalibratedPowerPanel as PowerPanel)
                 self._clear_note("power")
                 self.power_panel = PowerPanel(self.sections["power"], self.hub, hw["power"],
                                               set_status=self._chip_setter("power"),

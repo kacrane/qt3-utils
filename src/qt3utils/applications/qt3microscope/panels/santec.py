@@ -24,43 +24,28 @@ reconnects at launch if it was connected when the window last closed.
 All instrument calls run on the hub's "santec" worker, one at a time.
 """
 
-import json
 import logging
-import os
 import time
 import tkinter as tk
 from tkinter import ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, StatusLine, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
 
 logger = logging.getLogger(__name__)
 
-STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_santec.json")
+STATE_FILE = "qt3microscope_santec.json"
 READBACK_MS = 3000
 POWER_MIN_DBM, POWER_MAX_DBM = -15.0, 13.0
 
 
 def _load_state():
-    try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return statefiles.load(STATE_FILE)
 
 
 def _save_state(values):
-    try:
-        d = _load_state()
-        d.update(values)
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, indent=1)
-        os.replace(tmp, STATE_PATH)
-    except OSError as e:
-        logger.warning("could not save Santec state: %r", e)
+    statefiles.update(STATE_FILE, values, what="Santec state")
 
 
 def _number(reply):

@@ -43,21 +43,36 @@ from tkinter import ttk
 
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, RED, StatusLine, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
-from qt3utils.applications.qt3microscope.panels.power import _big, _load_large, _save_large
+from qt3utils.applications.qt3microscope import statefiles
+from qt3utils.applications.qt3microscope.superk_link import get_link  # shared with the SuperK section
 
 logger = logging.getLogger(__name__)
 
 MW_FONT = ("TkDefaultFont", 18, "bold")
 V_FONT = ("TkDefaultFont", 9)
+LARGE_SCALE = 8  # double-clicked readings are this many times bigger
+SETTINGS_FILE = "qt3microscope_power.json"
 SATURATION_FRACTION = 0.95
 DETECTOR_MAX_OUTPUT_V = 10.0
 STATUS_COLOR_KEYS = {"current": "green", "older": "amber", "wrong_optics": "red", "default": "orange",
                      "outdated": "red"}
 
 
-# The SuperK link now lives in superk_link.py, shared with the SuperK section (2026-12-02).
-from qt3utils.applications.qt3microscope.superk_link import (  # noqa: E402,F401
-    SUPERK_POLL_MS, SUPERK_STATE_KEY, SuperKLink, _save_superk_connected, get_link)
+def _big(font):
+    return (font[0], font[1] * LARGE_SCALE) + tuple(font[2:])
+
+
+def _load_large():
+    """Which readings were enlarged last time (remembered between sessions)."""
+    try:
+        return dict(statefiles.load(SETTINGS_FILE).get("large_readings", {}))
+    except (TypeError, ValueError):
+        return {}
+
+
+def _save_large(large):
+    statefiles.save(SETTINGS_FILE, {"large_readings": large}, indent=2, what="power settings")
+
 
 
 def _path_config(optics):

@@ -10,7 +10,7 @@ squared so small tilts are fine), the fine button, and the speed from the
 
 At launch (launch(), called once the panels exist) the stick goes to the
 XY micrometers, unless the last choice was made less than 2 hours ago
-(RESTORE_WITHIN_S, as for the window and piezo state): then it goes back to
+(statefiles.RESTORE_WITHIN_S, as for the window and piezo state): then it goes back to
 whoever had it, the piezos or nobody. The choice is kept in
 ~/.qt3utils/qt3microscope_joystick_<setup>.json.
 
@@ -30,15 +30,13 @@ Profile (hardware: joystick:), axis names as the check tool shows them
       poll_ms: 50
 """
 
-import json
 import logging
-import os
 import time
+
+from qt3utils.applications.qt3microscope import statefiles
 
 logger = logging.getLogger(__name__)
 
-STATE_DIR = os.path.join(os.path.expanduser("~"), ".qt3utils")
-RESTORE_WITHIN_S = 2 * 3600
 DEFAULT_OWNER = "micrometers"
 
 
@@ -46,7 +44,7 @@ class JoystickControl:
     def __init__(self, tk_widget, cfg, setup="default"):
         self.w = tk_widget
         self.cfg = dict(cfg or {})
-        self.state_path = os.path.join(STATE_DIR, f"qt3microscope_joystick_{setup}.json")
+        self.state_file = f"qt3microscope_joystick_{setup}.json"
         self.js = None
         self.owner = None
         self.owners = {}   # name -> (on_tick(tilt dict, fine, speed), on_release(reason))
@@ -63,24 +61,16 @@ class JoystickControl:
     def launch(self):
         """Give the stick to its owner at startup (see the module docstring)."""
         owner = DEFAULT_OWNER
-        try:
-            with open(self.state_path, "r", encoding="utf-8") as f:
-                saved = json.load(f)
-            if 0 <= time.time() - float(saved["time"]) <= RESTORE_WITHIN_S:
-                owner = saved.get("owner")
-        except (OSError, ValueError, KeyError, TypeError):
-            pass
+        saved = statefiles.load(self.state_file)
+        if statefiles.is_recent(saved.get("time")):
+            owner = saved.get("owner")
         act = getattr(self, "_activators", {}).get(owner)
         if act is not None:
             act()
 
     def _save(self):
-        try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            with open(self.state_path, "w", encoding="utf-8") as f:
-                json.dump({"owner": self.owner, "time": time.time()}, f)
-        except OSError as e:
-            logger.warning("could not save the joystick choice: %r", e)
+        statefiles.save(self.state_file, {"owner": self.owner, "time": time.time()}, indent=None,
+                   what="the joystick choice")
 
     # ----- taking and releasing -----
     def take(self, name):

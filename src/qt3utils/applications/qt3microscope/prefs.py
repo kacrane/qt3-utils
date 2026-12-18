@@ -21,26 +21,21 @@ offers to restart; auto_mirrors and verbose_log take effect at once.
 A --config path given on the command line still wins over the preference.
 """
 
-import json
 import os
 import tkinter as tk
 from tkinter import filedialog, ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.theme import C
 
-PREFS_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_prefs.json")
+PREFS_FILE = "qt3microscope_prefs.json"
 DEFAULTS = {"dark": False, "profile": "shortcut", "auto_mirrors": False, "verbose_log": False}
 
 
 def load():
     prefs = dict(DEFAULTS)
-    try:
-        with open(PREFS_PATH, "r", encoding="utf-8") as f:
-            saved = json.load(f)
-        if isinstance(saved, dict):
-            prefs.update({k: saved[k] for k in DEFAULTS if k in saved})
-    except (OSError, ValueError):
-        pass
+    saved = statefiles.load(PREFS_FILE)
+    prefs.update({k: saved[k] for k in DEFAULTS if k in saved})
     prefs["dark"] = bool(prefs["dark"])
     prefs["auto_mirrors"] = bool(prefs["auto_mirrors"])
     prefs["verbose_log"] = bool(prefs["verbose_log"])
@@ -50,11 +45,7 @@ def load():
 
 
 def save(prefs):
-    os.makedirs(os.path.dirname(PREFS_PATH), exist_ok=True)
-    tmp = PREFS_PATH + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump({k: prefs[k] for k in DEFAULTS}, f, indent=2)
-    os.replace(tmp, PREFS_PATH)
+    return statefiles.save(PREFS_FILE, {k: prefs[k] for k in DEFAULTS}, indent=2, what="preferences")
 
 
 def resolve_profile(prefs, setup_arg, config_arg):
@@ -179,10 +170,9 @@ class PreferencesDialog:
             choice = os.path.abspath(path)
         prefs = {"dark": bool(self.dark.get()), "profile": choice, "auto_mirrors": bool(self.auto_mirrors.get()),
                  "verbose_log": bool(self.verbose_log.get())}
-        try:
-            save(prefs)
-        except OSError as e:
-            self.msg.configure(text=f"Could not save: {e}", foreground=C.red)
+        if not save(prefs):
+            self.msg.configure(text=f"Could not save {statefiles.path(PREFS_FILE)} (see the Log).",
+                               foreground=C.red)
             return
         self.top.destroy()
         self.on_save(prefs, restart)

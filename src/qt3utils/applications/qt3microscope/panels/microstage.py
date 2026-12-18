@@ -35,19 +35,17 @@ focus (click anywhere in the box), so typing elsewhere never moves it.
 
 import datetime
 import importlib
-import json
 import logging
-import os
 import time
 import tkinter as tk
 from tkinter import ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.widgets import AMBER, GRAY, GREEN, ORANGE, RED, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
 
 logger = logging.getLogger(__name__)
 
-STATE_DIR = os.path.join(os.path.expanduser("~"), ".qt3utils")
 KEYS = {"Left": ("x", 1), "Right": ("x", -1), "Up": ("y", 1), "Down": ("y", -1)}
 TYPING_CLASSES = {"Entry", "TEntry", "Spinbox", "TSpinbox", "Text", "TCombobox"}
 
@@ -62,7 +60,7 @@ class MicrostagePanel(ttk.Frame):
         self.worker = hub.worker("microstage")
         self.cfg = cfg or {}
         self.limits = dict(self.cfg.get("limits") or {})
-        self.state_path = os.path.join(STATE_DIR, f"qt3microscope_microstage_{setup}.json")
+        self.state_file = f"qt3microscope_microstage_{setup}.json"
         self.stage = None
         self.homed = False
         self.busy = False
@@ -330,26 +328,14 @@ class MicrostagePanel(ttk.Frame):
 
     # -- saved state -----------------------------------------------------------
     def _load(self):
-        try:
-            with open(self.state_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return statefiles.load(self.state_file)
 
     def _save(self):
         x, y = self.position
         data = {"locked": self.locked, "homed": self.homed, "x_um": x, "y_um": y,
                 "cryostat": self.cryo_on, "z_reading": self.z_reading,
                 "saved_at": datetime.datetime.now().isoformat(timespec="seconds")}
-        try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            tmp = self.state_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(data, f, indent=1)
-            os.replace(tmp, self.state_path)
-        except OSError as e:
-            logger.warning("could not save the microstage state: %r", e)
+        statefiles.save(self.state_file, data, what="the microstage state")
 
     # -- hardware (jobs run on the microstage worker) ---------------------------
     def _connect(self):

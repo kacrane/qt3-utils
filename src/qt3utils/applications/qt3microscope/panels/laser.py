@@ -6,42 +6,31 @@ The section header has the one ON/OFF toggle (green ON, gray OFF, orange
 unknown), so it works while the section is folded.
 """
 
-import json
 import logging
-import os
 import time
 import tkinter as tk
 from tkinter import ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, RED, StatusLine
 
 logger = logging.getLogger(__name__)
 
 # Last state the laser was set to, so an "unknown" state can say what it was
 # last (Kendall, 2026-11-09).
-STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_laser.json")
+STATE_FILE = "qt3microscope_laser.json"
 
 
 def load_last_state():
     """(True/False/None, "time text") of the last state the laser was set to."""
-    try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        state = d.get("state")
-        return (state if isinstance(state, bool) else None), str(d.get("time", ""))
-    except (OSError, ValueError, AttributeError):
-        return None, ""
+    d = statefiles.load(STATE_FILE)
+    last = d.get("state")
+    return (last if isinstance(last, bool) else None), str(d.get("time", ""))
 
 
-def save_last_state(state):
-    try:
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"state": bool(state), "time": time.strftime("%Y-%m-%d %H:%M:%S")}, f)
-        os.replace(tmp, STATE_PATH)
-    except OSError as e:
-        logger.warning("could not save laser state: %r", e)
+def save_last_state(on):
+    statefiles.save(STATE_FILE, {"state": bool(on), "time": time.strftime("%Y-%m-%d %H:%M:%S")},
+               indent=None, what="laser state")
 
 
 class LaserPanel:

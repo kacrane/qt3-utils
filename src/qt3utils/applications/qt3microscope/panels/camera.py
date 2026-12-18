@@ -38,17 +38,16 @@ from tkinter import filedialog, ttk
 
 import numpy as np
 
+from qt3utils.applications.qt3microscope import savedir, statefiles
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, RED, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
 
 logger = logging.getLogger(__name__)
 
-STATE_DIR = os.path.join(os.path.expanduser("~"), ".qt3utils")
 
 
 def default_save_dir():
-    docs = os.path.join(os.path.expanduser("~"), "Documents")
-    return os.path.join(docs if os.path.isdir(docs) else os.path.expanduser("~"), "qt3microscope_camera")
+    return savedir.local_dir("qt3microscope_camera")
 
 
 # Snapshots go to the M drive (host-m mhome share) when it is reachable, and
@@ -58,20 +57,8 @@ def default_save_dir():
 M_DRIVE_DIRS = [r"M:\qt3microscope_camera", r"\\host-m.coral.uw.edu\mhome\qt3microscope_camera"]
 
 
-def _reachable(path):
-    """True when the drive or share that holds path is there (the folder itself may not exist yet)."""
-    parent = os.path.dirname(os.path.normpath(path))
-    try:
-        return os.path.isdir(path) or (parent and os.path.isdir(parent))
-    except OSError:
-        return False
-
-
 def pick_save_dir(candidates):
-    for path in candidates or []:
-        if path and _reachable(path):
-            return path, True
-    return default_save_dir(), False
+    return savedir.first_reachable(candidates, default_save_dir())
 
 
 class CameraStream:
@@ -214,7 +201,7 @@ class CameraTab:
         self.stage = stage
         self.set_status = set_status or (lambda *a: None)
         self.scale = scale
-        self.state_path = os.path.join(STATE_DIR, f"qt3microscope_camera_{setup}.json")
+        self.state_file = f"qt3microscope_camera_{setup}.json"
         st = self._load_state()
 
         if "exposure_ms" in st:
@@ -1163,12 +1150,7 @@ class CameraTab:
 
     # ----- remembered settings -----
     def _load_state(self):
-        try:
-            with open(self.state_path, "r", encoding="utf-8") as fh:
-                d = json.load(fh)
-            return d if isinstance(d, dict) else {}
-        except (OSError, ValueError):
-            return {}
+        return statefiles.load(self.state_file)
 
     def _save_state(self):
         d = {"exposure_ms": self._get("exposure"),
@@ -1180,9 +1162,4 @@ class CameraTab:
              "user_save_dir": self.user_dir, "auto_exposure": self.v_autoexp.get(),
              "mode": self.v_mode.get() or None}
         d = {k: v for k, v in d.items() if v is not None}
-        try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            with open(self.state_path, "w", encoding="utf-8") as fh:
-                json.dump(d, fh, indent=1)
-        except OSError as e:
-            logger.warning("could not save camera settings: %r", e)
+        statefiles.save(self.state_file, d, what="camera settings")

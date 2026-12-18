@@ -31,31 +31,20 @@ from tkinter import filedialog, ttk
 import numpy as np
 
 from qt3utils.applications.qt3microscope.widgets import GRAY, RED, StatusLine
-from qt3utils.applications.qt3microscope import counters, savedir
+from qt3utils.applications.qt3microscope import counters, savedir, statefiles
+from qt3utils.applications.qt3microscope.util import mmss, qt3utils_version
 from qt3utils.applications.qt3microscope.theme import C, save_figure
 
 # Image scan time box: per row (s) or per pixel (ms), and its value in seconds (both setups).
-TIME_STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_image_time.json")
+TIME_STATE_FILE = "qt3microscope_image_time.json"
 
 
 def _load_time_state():
-    import json
-    try:
-        with open(TIME_STATE_PATH, encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return statefiles.load(TIME_STATE_FILE)
 
 
-def _save_time_state(state):
-    import json
-    try:
-        os.makedirs(os.path.dirname(TIME_STATE_PATH), exist_ok=True)
-        with open(TIME_STATE_PATH, "w", encoding="utf-8") as f:
-            json.dump(state, f)
-    except OSError:
-        pass
+def _save_time_state(values):
+    statefiles.save(TIME_STATE_FILE, values, indent=None, what="image scan time setting")
 
 
 def _fmt_time(t):
@@ -68,19 +57,6 @@ AXIS_INDEX = {"x": 0, "y": 1, "z": 2}
 DEFAULT_COLOR_MAP = "gray"  # black and white, as qdlscan
 FONT = 9  # plot text size, same as the scope
 PLOT_MIN_PT = 110  # XYZ Optimization: plot height kept while the image below grows
-
-
-def _qt3utils_version():
-    try:
-        import qt3utils
-        return str(getattr(qt3utils, "__version__"))
-    except Exception:
-        pass
-    try:
-        from importlib.metadata import version
-        return version("qt3utils")
-    except Exception:
-        return "unknown"
 
 
 def centered_range(center, span, lo, hi):
@@ -248,13 +224,6 @@ def gaussian_peak(xs, ys, start, lo, hi, info=None):
     return float(np.clip(xs[ip], lo, hi)), False
 
 
-def _mmss(seconds):
-    seconds = max(0, int(round(seconds)))
-    h, rem = divmod(seconds, 3600)
-    m, sec = divmod(rem, 60)
-    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
-
-
 class ScanProgress(ttk.Frame):
     """Progress bar and time left for a scan (replaced the scan status text,
     2026-12-02). Other messages (done, canceled, errors) go to the status bar
@@ -293,7 +262,7 @@ class ScanProgress(ttk.Frame):
         if paused:
             left = "paused"
         elif rows_run > 0:
-            left = f"{_mmss((time.time() - started) / rows_run * (total - done))} left"
+            left = f"{mmss((time.time() - started) / rows_run * (total - done))} left"
         else:
             left = "estimating time left"
         self.text.configure(text=f"Row {done} of {total} · {left}")
@@ -308,7 +277,7 @@ class ScanProgress(ttk.Frame):
             elapsed = time.time() - t0
             self.bar.configure(value=min(1000, 1000 * elapsed / max(seconds, 1e-3)))
             left = seconds - elapsed
-            self.text.configure(text=f"{label} · {_mmss(left)} left" if left > 0 else f"{label} · finishing")
+            self.text.configure(text=f"{label} · {mmss(left)} left" if left > 0 else f"{label} · finishing")
             self._timer = self.after(200, tick)
         tick()
 
@@ -653,7 +622,7 @@ class ImageScanTab(_PlotTab):
         self.range_e = self._entry(r + 1, "Range (µm)", self.cfg.get("range", 80))
         self.pixels_e = self._entry(r + 2, "Number of pixels", self.cfg.get("pixels", 80))
         # Time per row or per pixel (toggle under Image settings). The choice and
-        # the value are remembered in TIME_STATE_PATH until changed.
+        # the value are remembered in TIME_STATE_FILE until changed.
         self._time_state = _load_time_state()
         self.time_per_pixel = tk.BooleanVar(value=bool(self._time_state.get("per_pixel", False)))
         self.time_lbl = ttk.Label(self.left, text="")
@@ -1562,7 +1531,7 @@ class ImageScanTab(_PlotTab):
             ds = df.create_dataset("file_metadata", data=np.array(
                 ["application", "qt3utils_version", "scan_id", "timestamp", "original_name"], dtype="S"))
             ds.attrs["application"] = "qt3utils.qt3scan.ImageScanApplication"
-            ds.attrs["qt3utils_version"] = _qt3utils_version()
+            ds.attrs["qt3utils_version"] = qt3utils_version()
             ds.attrs["scan_id"] = s["id"]
             ds.attrs["timestamp"] = s["timestamp"].strftime("%Y-%m-%d %H:%M:%S")
             ds.attrs["original_name"] = stem
@@ -2034,7 +2003,7 @@ class LineScanTab(_PlotTab):
                 ds = df.create_dataset("file_metadata", data=np.array(
                     ["application", "qt3utils_version", "scan_id", "timestamp", "original_name"], dtype="S"))
                 ds.attrs["application"] = "qt3utils.qt3scan.LineScanApplication"
-                ds.attrs["qt3utils_version"] = _qt3utils_version()
+                ds.attrs["qt3utils_version"] = qt3utils_version()
                 ds.attrs["scan_id"] = s["id"]
                 ds.attrs["timestamp"] = s["timestamp"].strftime("%Y-%m-%d %H:%M:%S")
                 ds.attrs["original_name"] = stem

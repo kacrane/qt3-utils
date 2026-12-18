@@ -22,6 +22,7 @@ from tkinter import filedialog, ttk
 from qt3utils.applications.qt3microscope import counters
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, RED, StatusLine, ToolTip
 from qt3utils.applications.qt3microscope import savedir
+from qt3utils.applications.qt3microscope.util import qt3utils_version
 from qt3utils.applications.qt3microscope.theme import C, save_figure
 
 logger = logging.getLogger(__name__)
@@ -51,20 +52,6 @@ def format_rate(value, is_rate):
         if abs(value) >= scale:
             return f"{value / scale:.3f} {prefix}{unit}"
     return f"{value:.0f} {unit}"
-
-
-def _qt3utils_version():
-    """Version for the file metadata; a copied (not installed) qt3utils may not have one."""
-    try:
-        import qt3utils
-        return str(getattr(qt3utils, "__version__"))
-    except Exception:
-        pass
-    try:
-        from importlib.metadata import version
-        return version("qt3utils")
-    except Exception:
-        return "unknown"
 
 
 class _ScopeMessages(StatusLine):
@@ -481,7 +468,7 @@ class ScopePanel:
             ds = df.create_dataset("file_metadata", data=np.array(
                 ["application", "qt3utils_version", "timestamp", "original_name"], dtype="S"))
             ds.attrs["application"] = "qt3utils.qt3scope"
-            ds.attrs["qt3utils_version"] = _qt3utils_version()
+            ds.attrs["qt3utils_version"] = qt3utils_version()
             ds.attrs["timestamp"] = self.timestamp.strftime("%Y-%m-%d %H:%M:%S")
             ds.attrs["original_name"] = stem
             ds.attrs["signal_source"] = "counter" if counters.is_daq_counter(self.cfg) else "snspd"

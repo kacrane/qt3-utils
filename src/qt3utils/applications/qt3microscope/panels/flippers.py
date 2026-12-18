@@ -21,20 +21,19 @@ Writes run on the hub's DAQ worker. The 0.5 s settle time after each
 command is waited out on the window side, so it doesn't hold up the DAQ.
 """
 
-import json
 import logging
-import os
 import time
 import tkinter as tk
 from tkinter import ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, RED, StatusLine, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
 
 logger = logging.getLogger(__name__)
 
 SETTLE_MS_AFTER_COMMAND = 500  # as qt3mirror
-STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_flippers.json")
+STATE_FILE = "qt3microscope_flippers.json"
 
 
 def daq_label(line):
@@ -55,30 +54,24 @@ def load_state(names):
     Levels are matched by mirror name, so adding a mirror to the profile keeps
     the others where they were (a new mirror starts UP). Files saved before
     names were stored hold the levels in profile order."""
+    data = statefiles.load(STATE_FILE)
     try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
-            data = json.load(f)
         levels = [bool(x) for x in data["levels"]]
         saved_names = data.get("names") or list(names)[:len(levels)]
         by_name = dict(zip(saved_names, levels))
         if any(n in by_name for n in names):
             return [by_name.get(n, True) for n in names], str(data.get("last_action", ""))
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         pass
     return None, ""
 
 
 def save_state(levels, last_action, names=None):
-    try:
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        data = {"levels": list(levels), "last_action": last_action,
-                "saved": time.strftime("%Y-%m-%d %H:%M:%S")}
-        if names is not None:
-            data["names"] = list(names)
-        with open(STATE_PATH, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
-    except OSError as e:
-        logger.warning("could not save flipper state: %r", e)
+    data = {"levels": list(levels), "last_action": last_action,
+            "saved": time.strftime("%Y-%m-%d %H:%M:%S")}
+    if names is not None:
+        data["names"] = list(names)
+    statefiles.save(STATE_FILE, data, indent=2, what="flipper state")
 
 
 class FlippersPanel:

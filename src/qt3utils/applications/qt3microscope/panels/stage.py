@@ -7,7 +7,7 @@ come from the profile, like the qdlmove YAML.
 
 Differences from qdlmove:
 - At launch the piezos go back to where they were when the program last
-  closed, if that was less than 2 hours ago (RESTORE_WITHIN_S), otherwise to
+  closed, if that was less than 2 hours ago (statefiles.RESTORE_WITHIN_S), otherwise to
   0, 0, 0 (as qdlmove did). The last position is kept in
   ~/.qt3utils/qt3microscope_piezos_<setup>.json, and a "Go to last" button
   moves back to it after a 0, 0, 0 start.
@@ -26,13 +26,12 @@ Differences from qdlmove:
 
 import datetime
 import importlib
-import json
 import logging
-import os
 import time
 import tkinter as tk
 from tkinter import ttk
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope.widgets import AMBER, GRAY, GREEN, RED
 from qt3utils.applications.qt3microscope.theme import C
 
@@ -47,21 +46,18 @@ STEP_KEYS = {
 }
 TYPING_CLASSES = {"Entry", "TEntry", "Spinbox", "TSpinbox", "Text", "TCombobox"}
 
-STATE_DIR = os.path.join(os.path.expanduser("~"), ".qt3utils")
-RESTORE_WITHIN_S = 2 * 3600  # same as the window state in main.py
 
 
-def load_last_positions(path, n_axes):
+def load_last_positions(name, n_axes):
     """(positions, saved time) from the state file, or (None, None)."""
+    saved = statefiles.load(name)
     try:
-        with open(path, "r", encoding="utf-8") as f:
-            saved = json.load(f)
         pos = [float(p) for p in saved["positions"]]
         when = float(saved["time"])
         if len(pos) != n_axes:
             return None, None
         return pos, when
-    except (OSError, ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError):
         return None, None
 
 
@@ -93,8 +89,8 @@ class StagePanel:
         # Set by the window: returns a reason (str) while another tool (a scan)
         # owns the piezos, or "" when the stage is free to move.
         self.blocked = lambda: ""
-        self.state_path = os.path.join(STATE_DIR, f"qt3microscope_piezos_{setup}.json")
-        self.last_positions, self.last_time = load_last_positions(self.state_path, len(self.axes))
+        self.state_file = f"qt3microscope_piezos_{setup}.json"
+        self.last_positions, self.last_time = load_last_positions(self.state_file, len(self.axes))
         self._saved = None
         self._build(section.body)
         self.window = section.winfo_toplevel()
@@ -188,11 +184,10 @@ class StagePanel:
             self.last_btn.configure(state="normal")
 
     def _launch_move(self):
-        """Last position if it was saved within RESTORE_WITHIN_S, else 0, 0, 0."""
+        """Last position if it was saved within statefiles.RESTORE_WITHIN_S, else 0, 0, 0."""
         if self._closing:
             return
-        recent = (self.last_positions is not None
-                  and 0 <= time.time() - self.last_time <= RESTORE_WITHIN_S)
+        recent = self.last_positions is not None and statefiles.is_recent(self.last_time)
         targets = list(self.last_positions) if recent else [0.0] * len(self.axes)
         if recent:
             note = f"Launch: back to the last position, {self._fmt(targets)}."
@@ -234,15 +229,9 @@ class StagePanel:
         rounded = [round(p, 6) for p in self.positions]
         if rounded == self._saved:
             return
-        try:
-            os.makedirs(STATE_DIR, exist_ok=True)
-            tmp = self.state_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"positions": rounded, "time": time.time()}, f)
-            os.replace(tmp, self.state_path)
+        if statefiles.save(self.state_file, {"positions": rounded, "time": time.time()}, indent=None,
+                      what="piezo positions"):
             self._saved = rounded
-        except OSError as e:
-            logger.warning("could not save piezo positions: %s", e)
 
     def _show_positions(self):
         for row, pos in zip(self.rows, self.positions):

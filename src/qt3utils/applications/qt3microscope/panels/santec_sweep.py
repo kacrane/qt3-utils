@@ -45,13 +45,15 @@ from tkinter import filedialog, ttk
 
 import numpy as np
 
+from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope import savedir
+from qt3utils.applications.qt3microscope.util import mmss
 from qt3utils.applications.qt3microscope.theme import C
 from qt3utils.applications.qt3microscope.widgets import StatusLine, ToolTip
 
 logger = logging.getLogger(__name__)
 
-STATE_PATH = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_santec_sweep.json")
+STATE_FILE = "qt3microscope_santec_sweep.json"
 SAVE_DIRS = [r"M:\qt3microscope_santec", r"\\host-m.coral.uw.edu\mhome\qt3microscope_santec"]
 CONT_SPEEDS = [1, 2, 5, 10, 20, 50, 100, 200]  # nm/s the TSL's own sweep accepts
 SNSPD = "SNSPD"
@@ -59,46 +61,16 @@ RATIO = "Col / Exc"  # the Show choice: collection divided by excitation
 MAX_SWEEPS = 30  # kept in the Sweep list
 
 
-def _mmss(seconds):
-    seconds = max(0, int(round(seconds)))
-    h, rem = divmod(seconds, 3600)
-    m, sec = divmod(rem, 60)
-    return f"{h}:{m:02d}:{sec:02d}" if h else f"{m}:{sec:02d}"
-
-
 def _load_state():
-    try:
-        with open(STATE_PATH, "r", encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    return statefiles.load(STATE_FILE)
 
 
 def _save_state(values):
-    try:
-        os.makedirs(os.path.dirname(STATE_PATH), exist_ok=True)
-        tmp = STATE_PATH + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(values, f, indent=1)
-        os.replace(tmp, STATE_PATH)
-    except OSError as e:
-        logger.warning("could not save Santec sweep settings: %r", e)
-
-
-def _reachable(path):
-    parent = os.path.dirname(os.path.normpath(path))
-    try:
-        return os.path.isdir(path) or (bool(parent) and os.path.isdir(parent))
-    except OSError:
-        return False
+    statefiles.save(STATE_FILE, values, what="Santec sweep settings")
 
 
 def auto_save_dir(candidates):
-    for d in candidates:
-        if _reachable(d):
-            return d
-    return os.path.join(os.path.expanduser("~"), "Documents", "qt3microscope_santec")
+    return savedir.first_reachable(candidates, savedir.local_dir("qt3microscope_santec"))[0]
 
 
 # ----------------------------------------------------------------------------
@@ -957,8 +929,8 @@ class SantecSweepTab:
             total += span / (s["return_speed"] or s["speed"])
         total = total * s["scans"] + s["delay"] * (s["scans"] - 1)
         per = f"{t_pass / s['points'] * 1000:.0f} ms per point" if s["mode"] == "step" else ""
-        text = f"{step:.3g} nm steps · {_mmss(t_pass)} per pass"
-        text += f"\n{per + ' · ' if per else ''}about {_mmss(total)} in all"
+        text = f"{step:.3g} nm steps · {mmss(t_pass)} per pass"
+        text += f"\n{per + ' · ' if per else ''}about {mmss(total)} in all"
         self.hint.configure(text=text)
 
     # -- start / stop ------------------------------------------------------------
@@ -1119,7 +1091,7 @@ class SantecSweepTab:
         else:
             self.msg.set(f"Sweep done.{where}")
             self.bar.configure(value=1000)
-            self.prog_text.configure(text=f"Done in {_mmss(time.time() - self._t_started)}")
+            self.prog_text.configure(text=f"Done in {mmss(time.time() - self._t_started)}")
         if not self._closing:
             self._refresh_pick()
             self._update_buttons()
@@ -1214,7 +1186,7 @@ class SantecSweepTab:
         per = 2 if s["two_way"] else 1
         scan = min(s["scans"], done // per + 1)
         elapsed = time.time() - self._t_started
-        left = f"{_mmss(elapsed / frac - elapsed)} left" if frac > 0.02 else "estimating time left"
+        left = f"{mmss(elapsed / frac - elapsed)} left" if frac > 0.02 else "estimating time left"
         self.prog_text.configure(text=f"Scan {scan} of {s['scans']} · {left}")
 
     # -- showing -------------------------------------------------------------------
