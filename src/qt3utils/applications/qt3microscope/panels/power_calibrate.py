@@ -30,7 +30,8 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from qt3utils.applications.qt3microscope.theme import C
-from qt3utils.applications.qt3microscope.widgets import StatusLine, ToolTip
+from qt3utils.applications.qt3microscope.widgets import FgLabel, StatusLine, ToolTip
+from qt3utils.applications.qt3microscope.panels.power_cal_files import CalibrationFilesDialog
 
 logger = logging.getLogger(__name__)
 
@@ -48,124 +49,6 @@ SUPERK_SETTLE_MS = 2000  # emission on -> shutter open (as the SuperK section tu
 METER_WL_TOLERANCE_NM = 0.6
 COMPARE_LOG_DIR = Path.home() / ".qt3utils" / "qt3power_compare"
 COMPARE_LOG_S = 1.0  # one log line per second
-
-
-class _Label(ttk.Label):
-    """ttk.Label (themed background in light and dark) that also takes tk's fg=."""
-
-    def __init__(self, parent, **kw):
-        if "fg" in kw:
-            kw["foreground"] = kw.pop("fg")
-        super().__init__(parent, **kw)
-
-    def configure(self, cnf=None, **kw):
-        if "fg" in kw:
-            kw["foreground"] = kw.pop("fg")
-        return super().configure(cnf, **kw)
-
-    config = configure
-
-    def cget(self, key):
-        return str(super().cget("foreground" if key == "fg" else key))
-
-
-class CalibrationFilesDialog:
-    """The saved calibrations for one detector, newest first. Flag one as
-    outdated (e.g. after an alignment change): it still loads, but the power
-    panel shows its readings in red as not to be trusted until a newer
-    calibration is saved. The flag can be cleared again."""
-
-    COLS = ("saved", "optics", "gain", "state")
-
-    def __init__(self, tab):
-        self.tab = tab
-        self.panel = tab.panel
-        self.cal = tab.cal
-        self.name = tab.name()
-        px = tab.px
-        self.win = tk.Toplevel(tab.win)
-        self.win.title(f"{self.name} calibrations")
-        self.win.configure(bg=C.bg)
-        self.win.transient(tab.win.winfo_toplevel())
-        _Label(self.win, text=f"{self.name} calibrations, newest first. The power panel uses the newest one that "
-                              "matches the laser, optics and gain. Flag one outdated after an alignment change: its "
-                              "readings show in red, not to be trusted, until you save a new calibration.",
-               wraplength=px(620), justify="left").pack(fill="x", padx=10, pady=(8, 4))
-        box = ttk.Frame(self.win)
-        box.pack(fill="both", expand=True, padx=10)
-        self.tree = ttk.Treeview(box, columns=self.COLS, show="headings", height=12, selectmode="browse")
-        for c, title, w in zip(self.COLS, ("Saved", "Laser / optics", "Gain", "State"), (140, 260, 70, 220)):
-            self.tree.heading(c, text=title)
-            self.tree.column(c, width=px(w), anchor="w")
-        sb = ttk.Scrollbar(box, orient="vertical", command=self.tree.yview)
-        self.tree.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y")
-        self.tree.pack(side="left", fill="both", expand=True)
-        self.tree.tag_configure("outdated", foreground=C.faint)
-        self.tree.tag_configure("inuse", foreground=C.green)
-        self.tree.bind("<<TreeviewSelect>>", lambda _e: self._buttons())
-        row = ttk.Frame(self.win)
-        row.pack(fill="x", padx=10, pady=8)
-        ttk.Label(row, text="Note").pack(side="left")
-        self.ent_note = ttk.Entry(row, width=30)
-        self.ent_note.pack(side="left", padx=4)
-        ToolTip(self.ent_note, "Why it is outdated (optional), e.g. 'objective re-centered'. Saved in the file.")
-        self.btn_flag = ttk.Button(row, text="Flag outdated", command=lambda: self._set(True))
-        self.btn_flag.pack(side="left", padx=4)
-        self.btn_clear = ttk.Button(row, text="Clear flag", command=lambda: self._set(False))
-        self.btn_clear.pack(side="left")
-        ttk.Button(row, text="Close", command=self.win.destroy).pack(side="right")
-        self.files = {}
-        self.fill()
-
-    def fill(self):
-        self.tree.delete(*self.tree.get_children())
-        self.files = {}
-        in_use = self.panel.cal_paths.get(self.name)
-        for info in self.panel.library():
-            if self.name not in info.optics:
-                continue
-            gains = info.gains.get(self.name) or []
-            gain = ", ".join(f"{g} dB" for g in gains) or "unknown"
-            if info.outdated:
-                note = info.outdated.get("note") or ""
-                state = "outdated" + (f": {note}" if note else "")
-                tag = "outdated"
-            elif in_use is not None and Path(in_use).resolve() == info.path.resolve():
-                state, tag = "in use now", "inuse"
-            else:
-                state, tag = "", ""
-            iid = self.tree.insert("", "end", values=(info.saved.strftime("%Y-%m-%d %H:%M"),
-                                                      "; ".join(info.optics[self.name]), gain, state),
-                                   tags=(tag,) if tag else ())
-            self.files[iid] = info
-        self._buttons()
-
-    def _selected(self):
-        sel = self.tree.selection()
-        return self.files.get(sel[0]) if sel else None
-
-    def _buttons(self):
-        info = self._selected()
-        self.btn_flag.configure(state="normal" if (info is not None and not info.outdated) else "disabled")
-        self.btn_clear.configure(state="normal" if (info is not None and info.outdated) else "disabled")
-
-    def _set(self, outdated):
-        info = self._selected()
-        if info is None:
-            return
-        try:
-            self.cal.set_outdated(info.path, outdated, self.ent_note.get().strip())
-        except Exception as e:
-            messagebox.showerror("Calibration files", f"Could not change {info.path.name}: {e}", parent=self.win)
-            return
-        logger.info("%s %s as outdated", "flagged" if outdated else "cleared", info.path)
-        self.tab._msg.set(f"{info.path.name} {'flagged outdated' if outdated else 'no longer flagged'}")
-        self.panel.load_newest()
-        self.panel.refresh_status()
-        if not self.tab.dirty:
-            self.tab._start_points()  # follow the calibration now in use
-        self.fill()
 
 
 class CalibrateTab:
@@ -222,7 +105,7 @@ class CalibrateTab:
         wl_in = getattr(self.panel, "_wl_in", None)
         if wl_in is None or not wl_in(self.name()):
             return False
-        self._msg.set("White light is in: flip it out (flip mirrors) before calibrating.")
+        self.msg.set("White light is in: flip it out (flip mirrors) before calibrating.")
         return True
 
     def wavelength(self):
@@ -258,7 +141,7 @@ class CalibrateTab:
         pad = {"padx": 10, "pady": 4}
         head = ttk.Frame(self.win)
         head.pack(fill="x", padx=10, pady=(8, 2))
-        _Label(head, text="Calibrate power at the objective", font=("TkDefaultFont", 11, "bold")).pack(side="left")
+        FgLabel(head, text="Calibrate power at the objective", font=("TkDefaultFont", 11, "bold")).pack(side="left")
         close_btn = ttk.Button(head, text="Close tab", command=self.close)
         close_btn.pack(side="right")
         ToolTip(close_btn, "Closes this tab (also: middle-click the tab). Calibrate in the power section opens it again.")
@@ -282,7 +165,7 @@ class CalibrateTab:
         det_box.bind("<<ComboboxSelected>>", lambda _e: self._pick_detector())
         if len(names) == 1:
             det_box.configure(state="disabled")
-        self.lbl_setup = _Label(left, text="", justify="left", anchor="w", wraplength=self.px(380))
+        self.lbl_setup = FgLabel(left, text="", justify="left", anchor="w", wraplength=self.px(380))
         self.lbl_setup.pack(fill="x", padx=10, pady=(0, 4))
         _no_grow(self.lbl_setup, self.px(120))
 
@@ -294,7 +177,7 @@ class CalibrateTab:
         self.ent_wl.bind("<Return>", lambda _e: self._typed_wavelength())
         self.ent_wl.bind("<KP_Enter>", lambda _e: self._typed_wavelength())
         self.ent_wl.bind("<FocusOut>", lambda _e: self._typed_wavelength())
-        self.lbl_wl = _Label(wl_row, text="", fg=C.muted, anchor="w")
+        self.lbl_wl = FgLabel(wl_row, text="", fg=C.muted, anchor="w")
         self.lbl_wl.pack(side="left", padx=4, fill="x", expand=True)
         _no_grow(self.lbl_wl, self.px(60))
         ToolTip(self.ent_wl, "The power panel's wavelength for this detector (the same box). "
@@ -307,16 +190,16 @@ class CalibrateTab:
         self.btn_meter = ttk.Button(mrow, text="Connect", command=self.toggle_meter)
         self.btn_meter.pack(side="left")
         # Fixed widths: the reading and status change every poll and must not resize the column.
-        self.lbl_meter = _Label(mrow, text="--", font=("TkDefaultFont", 14, "bold"), fg=C.reading,
+        self.lbl_meter = FgLabel(mrow, text="--", font=("TkDefaultFont", 14, "bold"), fg=C.reading,
                                 width=9, anchor="e")
         self.lbl_meter.pack(side="right", padx=(12, 0))
-        self.lbl_meter_status = _Label(mrow, text="not connected", fg=C.muted, anchor="w", justify="left")
+        self.lbl_meter_status = FgLabel(mrow, text="not connected", fg=C.muted, anchor="w", justify="left")
         self.lbl_meter_status.pack(side="left", padx=6, fill="x", expand=True)
         _no_grow(self.lbl_meter_status, self.px(60))
         crow = ttk.Frame(meter)
         crow.pack(fill="x", padx=6, pady=(0, 4))
         # Fixed width: the text changes every reading and must not resize the column.
-        self.lbl_compare = _Label(crow, text="", fg=C.muted, justify="left", anchor="nw")
+        self.lbl_compare = FgLabel(crow, text="", fg=C.muted, justify="left", anchor="nw")
         self.lbl_compare.pack(side="top", fill="x")
         _no_grow(self.lbl_compare, self.px(120))
         # Room for two lines, always: the frame neither grows nor shrinks with the text.
@@ -328,7 +211,7 @@ class CalibrateTab:
         self.var_log = tk.BooleanVar(value=False)
         ttk.Checkbutton(lrow, text="Log to file (1/s)", variable=self.var_log,
                         command=self._toggle_compare_log).pack(side="left")
-        self.lbl_log = _Label(lrow, text="", fg=C.muted, anchor="w", justify="left")
+        self.lbl_log = FgLabel(lrow, text="", fg=C.muted, anchor="w", justify="left")
         self.lbl_log.pack(side="left", padx=6, fill="x", expand=True)
         _no_grow(self.lbl_log, self.px(60))
         ToolTip(crow, "The power panel's reading against the meter (minus the meter's dark, when measured), "
@@ -344,7 +227,7 @@ class CalibrateTab:
         self._dark_frame = dark
         self.btn_dark = ttk.Button(dark, text="Take dark", command=self.measure_dark)
         self.btn_dark.pack(side="left")
-        self.lbl_dark = _Label(dark, text="not measured", fg=C.muted, justify="left", anchor="w")
+        self.lbl_dark = FgLabel(dark, text="not measured", fg=C.muted, justify="left", anchor="w")
         self.lbl_dark.pack(side="left", padx=6, fill="x", expand=True)
         _no_grow(self.lbl_dark, self.px(60))
         self._dark_tip = ""
@@ -360,8 +243,8 @@ class CalibrateTab:
         pts.pack(fill="both", expand=True, padx=(4, 10), pady=4)
         # The hint is no longer shown as text: it is the Read + Add tooltip, and
         # the status bar shows it while something blocks or is running.
-        self.lbl_hint = _Label(pts, text="", fg=C.muted, justify="left", anchor="w", wraplength=self.px(560))
-        self._msg = StatusLine(getattr(self.panel, "hub", None), "Power calibration")
+        self.lbl_hint = FgLabel(pts, text="", fg=C.muted, justify="left", anchor="w", wraplength=self.px(560))
+        self.msg = StatusLine(getattr(self.panel, "hub", None), "Power calibration")
         self._last_hint = ""
         add = ttk.Frame(pts)
         add.pack(fill="x", padx=6, pady=4)
@@ -376,7 +259,7 @@ class CalibrateTab:
         ToolTip(self.btn_add, lambda: self.lbl_hint.cget("text") or "Read the meter and the photodiode, and add a point.")
         self.btn_delete = ttk.Button(add, text="Delete Selected", command=self.delete_selected)
         self.btn_delete.pack(side="left", padx=4)
-        self.lbl_last = _Label(add, text="", fg=C.muted)
+        self.lbl_last = FgLabel(add, text="", fg=C.muted)
         self.lbl_last.pack(side="left", padx=6)
 
         cols = ("power", "voltage", "k")
@@ -406,7 +289,7 @@ class CalibrateTab:
         files_btn.pack(side="right")
         ToolTip(files_btn, "This detector's saved calibrations: flag one as outdated (its readings show in "
                            "red until you recalibrate) or clear the flag.")
-        self.lbl_status = _Label(bottom, text="", fg=C.muted, anchor="w", justify="left")
+        self.lbl_status = FgLabel(bottom, text="", fg=C.muted, anchor="w", justify="left")
         self.lbl_status.pack(side="left", fill="x")
         self._status_tip = ""
         ToolTip(self.lbl_status, lambda: self._status_tip)
@@ -417,9 +300,9 @@ class CalibrateTab:
             if not messagebox.askyesno("Calibrate", f"Discard the unsaved {self.key[0]} points?", parent=self.win):
                 self.var_det.set(self.key[0])
                 return
-        self._start_points()
+        self.start_points()
 
-    def _start_points(self, fresh=False):
+    def start_points(self, fresh=False):
         """Start from the panel's calibration when it matches the laser/optics and gain, else empty."""
         name = self.name()
         self.key = self.current_key()
@@ -450,7 +333,7 @@ class CalibrateTab:
     def new_points(self):
         if self.dirty and not messagebox.askyesno("Calibrate", "Clear the unsaved points?", parent=self.win):
             return
-        self._start_points(fresh=True)
+        self.start_points(fresh=True)
 
     def _typed_wavelength(self):
         r = next(r for r in self.panel.rows if r["key"] == self.name())
@@ -515,7 +398,7 @@ class CalibrateTab:
             blocked = (f"These points are for {self.describe_key(self.key)}, but now it is "
                        f"{self.describe_key(key)}. Switch back, or Save or clear them (New) first.")
         elif key != self.key and self._busy is None:
-            self._start_points()  # nothing collected yet: follow the change
+            self.start_points()  # nothing collected yet: follow the change
             return
         elif key not in self.dark and self._dark_laser() is None:
             blocked = "Measure the dark first (laser off)."
@@ -558,7 +441,7 @@ class CalibrateTab:
         if hint != self._last_hint:
             self._last_hint = hint
             if important:
-                self._msg.set(hint)
+                self.msg.set(hint)
 
     def _show_sweep_section(self):
         """The SuperK sweep only shows while the detector sees the SuperK."""
@@ -1009,7 +892,7 @@ class CalibrateTab:
                     f"(at least {SETTLE_MIN_S:g} s, then the averages of two {SETTLE_WINDOW_S:g} s windows agree "
                     "within 'Settle within'), then read the photodiode and add the point. The SuperK's filter "
                     "settings are restored at the end. Emission is never touched.")
-        self.lbl_sweep = _Label(frm, text="", fg=C.muted, anchor="w", justify="left")
+        self.lbl_sweep = FgLabel(frm, text="", fg=C.muted, anchor="w", justify="left")
         self.lbl_sweep.pack(fill="x", padx=6, pady=(0, 4))
         _no_grow(self.lbl_sweep, self.px(120))
 
@@ -1291,7 +1174,7 @@ class CalibrateTab:
         self.panel.load_newest()
         self.panel.refresh_status()
         self.lbl_last.config(text=f"saved {path.name}")
-        self._msg.set(f"Saved {len(self.points.points)} points to {path}")
+        self.msg.set(f"Saved {len(self.points.points)} points to {path}")
         self.refresh()
 
     def close(self):

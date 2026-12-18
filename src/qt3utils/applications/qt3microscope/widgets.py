@@ -422,3 +422,22 @@ class ToolTip:
         if self._tip is not None:
             self._tip.destroy()
             self._tip = None
+
+
+class FgLabel(ttk.Label):
+    """ttk.Label (themed background in light and dark) that also takes tk's fg=."""
+
+    def __init__(self, parent, **kw):
+        if "fg" in kw:
+            kw["foreground"] = kw.pop("fg")
+        super().__init__(parent, **kw)
+
+    def configure(self, cnf=None, **kw):
+        if "fg" in kw:
+            kw["foreground"] = kw.pop("fg")
+        return super().configure(cnf, **kw)
+
+    config = configure
+
+    def cget(self, key):
+        return str(super().cget("foreground" if key == "fg" else key))
