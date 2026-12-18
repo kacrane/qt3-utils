@@ -52,6 +52,7 @@ class SnspdTemperature:
         self._warned_at = -1e9
         self._job = None
         self._last_state = None
+        self.listeners = []  # fn(temperature or None, note) after each read (the SNSPD section)
         if chip is not None:
             chip.problems_only = False  # this module decides when it shows
             self._visible(False)
@@ -93,6 +94,11 @@ class SnspdTemperature:
         else:
             self.temperature, self.note = None, f"The driver did not give a temperature: {how}"
         self._show()
+        for fn in self.listeners:
+            try:
+                fn(self.temperature, self.note)
+            except Exception:
+                logger.exception("SNSPD temperature listener failed")
         try:
             self._job = self.window.after(self.poll_ms, self.poll)
         except tk.TclError:

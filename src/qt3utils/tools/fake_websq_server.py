@@ -35,6 +35,7 @@ class FakeWebSQ:
         self.counts_port = counts_port
         self.control_port = control_port
         self.period_ms = int(period_ms)
+        self.temperature_k = 2.39  # TemperatureHistory answers this (change it to test the SNSPD T chip)
         self.channels = channels
         self.poisson = poisson
         self.latency_s = latency_s
@@ -49,6 +50,16 @@ class FakeWebSQ:
         self._clients = []
         self.commands = []  # every control command received, for tests
         self._rng = np.random.default_rng(1)
+        # Bias, IV scan and latching, for the SNSPD section (2026-12-18).
+        self.bias = [12.25, 27.8, 30.05, 29.3, 26.05, 26.05, 43.05, 41.05]
+        self.critical_ua = [14.0, 31.0, 33.0, 32.0, 29.0, 29.0, 46.0, 44.0]
+        self.latched = [False] * 8
+        self.iv_settings = {"IVScanStart": 0.0, "IVScanEnd": 20.0, "IVScanIncrement": 0.5}
+        self.iv_running = False
+        self.auto_running = False
+        self.dark_auto = [100.0] * 8
+        self.bias_auto = [0.0] * 8
+        self.iv_points, self.ic_points = [], []
 
     # rate as a function of time (piecewise constant), integrated exactly
     def set_rate(self, rate: float) -> float:
@@ -118,6 +129,8 @@ class FakeWebSQ:
             vals = []
             for ch in range(self.channels):
                 m = mean if ch == 0 else mean * 0.01
+                if ch < len(self.latched) and self.latched[ch]:
+                    m = 0.0
                 vals.append(int(self._rng.poisson(m)) if self.poisson else int(round(m)))
             line = (f"{time.time():.3f}," + ",".join(str(v) for v in vals) + "\n").encode()
             if self.latency_s:
@@ -171,15 +184,106 @@ class FakeWebSQ:
                     msg = json.loads(raw)
                     self.commands.append(msg)
                     reply = self._handle(msg)
-                    c.sendall(json.dumps(reply).encode() + ETB)
+                    for r in (reply if isinstance(reply, list) else [reply]):
+                        c.sendall(json.dumps(r).encode() + ETB)
 
     def _handle(self, msg):
+        cmd, label, req = msg.get("command"), msg.get("label"), msg.get("request")
+        if cmd == "SetBiasCurrent":
+            self.bias = [float(b) for b in msg["value"]]
+            for i, b in enumerate(self.bias):
+                if b < 1.0:
+                    self.latched[i] = False  # a latched SNSPD recovers when the bias goes to ~0
+                elif b > self.critical_ua[i]:
+                    self.latched[i] = True
+            return {"label": "BiasCurrent", "value": self.bias}
+        if cmd == "IVScanEnable":
+            if msg.get("value") and not self.iv_running:
+                threading.Thread(target=self._iv_scan, daemon=True).start()
+            else:
+                self.iv_running = False
+            return {"label": "IVScanEnable", "value": bool(msg.get("value"))}
+        if cmd == "AutoCaliBiasCurrents":
+            if msg.get("value") and not self.auto_running:
+                threading.Thread(target=self._auto, daemon=True).start()
+            else:
+                self.auto_running = False
+            return {"label": "StartAutoIV", "value": bool(msg.get("value"))}
+        if cmd is None and label in self.iv_settings:
+            self.iv_settings[label] = float(msg["value"])
+            return {"label": label, "value": self.iv_settings[label]}
+        if cmd is None and label == "DarkCountsAutoIV":
+            self.dark_auto = [float(v) for v in msg["value"]]
+            return {"label": label, "value": self.dark_auto}
+        if req in self.iv_settings:
+            return {"label": req, "value": self.iv_settings[req]}
+        if req == "InptMeasurementPeriod":
+            return {"label": req, "value": self.period_ms}
+        if req == "IVScanEnable":
+            return {"label": req, "value": self.iv_running}
+        if req == "StartAutoIV":
+            return {"label": req, "value": self.auto_running}
+        if req == "DarkCountsAutoIV":
+            return {"label": req, "value": self.dark_auto}
+        if req == "BiasCurrentAutoIV":
+            return {"label": req, "value": self.bias_auto}
+        if req == "BiasCurrent":
+            return {"label": req, "value": self.bias}
+        if req == "IVHistory":
+            return [{"label": "iv_scan_history", "value": {"value": list(self.iv_points)}},
+                    {"label": "ic_scan_history", "value": {"value": list(self.ic_points)}}]
         if msg.get("command") == "SetMeasurementPeriod":
             self.period_ms = int(msg["value"])
             return {"label": "InptMeasurementPeriod", "value": self.period_ms}
         if msg.get("request") == "labelProps":
             return {"label": "InptMeasurementPeriod", "value": self.period_ms}
+        # Read-only values as the TQLM driver (WebSQ 6.0.1) gave them on 2026-12-17/18.
+        req = msg.get("request")
+        fixed = {"NumberOfDetectors": 8, "SoftwareVersion": "6.0.1", "DetectorEnable": True,
+                 "TriggerLevel": [100, 100, 100, 100, 200, 200, 200, 200]}
+        if req in fixed:
+            return {"label": req, "value": fixed[req]}
+        if req == "TemperatureHistory":
+            stamp = time.strftime("%d-%b-%y %H:%M:%S.000")
+            return {"label": "temperature_long_memory",
+                    "value": {"x": [stamp], "T": [self.temperature_k], "T2": [40.0]}}
         return {"label": msg.get("label", ""), "value": msg.get("value")}
+
+
+    def _point(self, b):
+        stamp = time.strftime("%d-%b-%y %H:%M:%S.000")
+        iv, ic = {"biasCurrent": b, "x": stamp}, {"biasCurrent": b, "x": stamp}
+        for i in range(8):
+            ic_ua = self.critical_ua[i]
+            iv[f"v{i + 1}"] = 0.002 * b if b < ic_ua else 0.8 + 0.01 * b  # jumps at the critical current
+            dark = 50.0 * float(np.exp((b - ic_ua) / 1.5))
+            ic[f"y{i + 1}"] = 0.0 if b >= ic_ua else round(dark * self.period_ms / 1000.0, 1)
+        return iv, ic
+
+    def _iv_scan(self):
+        self.iv_running = True
+        self.iv_points, self.ic_points = [], []
+        keep = list(self.bias)
+        a, e, d = (self.iv_settings[k] for k in ("IVScanStart", "IVScanEnd", "IVScanIncrement"))
+        b = a
+        while self.iv_running and (b <= e + 1e-9 if d > 0 else b >= e - 1e-9):
+            iv, ic = self._point(round(b, 4))
+            self.iv_points.append(iv)
+            self.ic_points.append(ic)
+            time.sleep(max(self.period_ms, 10) / 1000.0 + 0.05)
+            b += d
+        self.bias = keep
+        self.iv_running = False
+
+    def _auto(self):
+        self.auto_running = True
+        for _ in range(20):
+            if not self.auto_running:
+                return
+            time.sleep(0.1)
+        self.bias_auto = [round(ic - 1.5 * float(np.log(50.0 / max(dc, 1e-3))) if dc < 50 else ic - 0.2, 2)
+                          for ic, dc in zip(self.critical_ua, self.dark_auto)]
+        self.auto_running = False
 
 
 def main():
@@ -188,8 +292,17 @@ def main():
     ap.add_argument("--counts-port", type=int, default=12345)
     ap.add_argument("--control-port", type=int, default=12000)
     ap.add_argument("--rate", type=float, default=10000.0, help="mean counts/s on channel 1")
+    ap.add_argument("--temperature", type=float, default=2.39, help="K, for TemperatureHistory")
+    ap.add_argument("--latch-after", type=float, default=0.0, help="s until channel 1 latches (0: never)")
     args = ap.parse_args()
     srv = FakeWebSQ(args.host, args.counts_port, args.control_port, rate=args.rate).start()
+    srv.temperature_k = args.temperature
+    if args.latch_after:
+        def latch():
+            time.sleep(args.latch_after)
+            srv.latched[0] = True
+            print("Channel 1 latched (bias to ~0 and back resets it).")
+        threading.Thread(target=latch, daemon=True).start()
     print(f"Fake WebSQ on {args.host}: counts {srv.counts_port}, control {srv.control_port}. Ctrl+C stops.")
     try:
         while True:

@@ -33,6 +33,7 @@ QT3MICROSCOPE:
     - {key: power, label: "Power at objective", open: true}
     - {key: superk, label: "SuperK", open: false}  # emission ON/OFF is in the header
     - {key: stage, label: "Stage (piezos)", open: false}
+    - {key: snspd, label: "SNSPD", open: false}  # bias current, temperature, critical current check
     - {key: pulseblaster, label: "Pulse Blaster", open: false, hidden: true, note: "qt3pb moves here in a later TQLM step."}
 
   # Hardware settings. A drawer section gets a working panel when its
@@ -120,6 +121,10 @@ QT3MICROSCOPE:
     # qt3scope_snspd.yaml). The scans use this counter too.
     scope:
       detector: SNSPD
+      # warn_latched: 0 counts (not even dark counts) in the scope, an image
+      # scan or XYZ Optimization opens a "latched?" warning with a bias reset
+      # (Kendall, 2026-12-18; like the VQLM SPCM check).
+      warn_latched: true
       sample_time: 0.03
       counter:
         import_path: qt3utils.hardware.singlequantum.websq_timed_counter
@@ -138,6 +143,13 @@ QT3MICROSCOPE:
     # SNSPD data while it shows blinks it and logs a warning (Kendall, 2026-12-18).
     snspd_temperature: {host: "3.3.44.57", control_port: 12000, yellow_above_k: 2.5, red_above_k: 5.0,
                         poll_s: 60}
+    # SNSPD drawer section (Kendall, 2026-12-18): the scope channel's bias
+    # current (type it, or arrows in bias_step_ua steps), trigger level,
+    # detectors on, temperature, read every poll_s seconds, and "Critical
+    # current check…" (the driver's IV scan and bias finder, for that channel).
+    # scope_channel: the channel the scope counts (detector_index + 1).
+    snspd: {host: "3.3.44.57", control_port: 12000, poll_s: 60, scope_channel: 1, bias_step_ua: 0.05,
+            bias_max_ua: 100}
     # Stage drawer: the piezos in qt3scan's coordinates, -40 to 40 µm with X
     # and Y inverted (Kendall, 2026-11-07; same values as qt3scan_snspd.yaml).
     stage:

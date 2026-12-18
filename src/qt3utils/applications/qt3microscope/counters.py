@@ -19,6 +19,7 @@ sample_batch_counts), so the scope and the scans don't care which it is.
 """
 
 import importlib
+import logging
 
 
 def counter_spec(cfg):
@@ -150,3 +151,117 @@ def clear_no_counts_warning(values):
         print("Counts are coming in again; the no-counts warning closed.")
     except Exception:
         pass
+
+
+# ----- SNSPD latching (TQLM, Kendall 2026-12-18) ------------------------------
+# A latched SNSPD stays in its normal (resistive) state and stops clicking, so
+# it reads exactly 0 even in the dark (it reads ~2 counts/ms dark when it
+# works). Like the VQLM "is the SPCM on?" check, a warning window opens (the
+# measurement keeps running) and closes by itself once counts come back. Its
+# Reset button sets the bias to 0 and back (set by the window: latch_reset).
+# Only for profiles whose scope section sets warn_latched: true.
+LATCH_ZEROS = 3          # this many 0 reads in a row (the newest ones) mean latched
+_latch = {"win": None, "zeros": 0, "dismissed": False}
+latch_reset = {"fn": None}   # fn(on_done) that cycles the bias, or None
+
+
+def check_latched(widget, values, cfg, what="scan"):
+    """Look at a read (counts per sample/pixel, newest last). Opens the
+    latch warning when the newest LATCH_ZEROS reads are 0, closes it once
+    counts come back. Returns True while it thinks the SNSPD is latched."""
+    if not (cfg or {}).get("warn_latched", False):
+        return False
+    try:
+        import numpy as np
+        v = np.asarray(values, dtype=float).ravel()
+        v = v[np.isfinite(v)]
+    except Exception:
+        return False
+    if v.size == 0:
+        return _latch["win"] is not None
+    if np.any(v != 0):
+        # zeros at the end of this read still count toward the next one
+        nz = np.flatnonzero(v != 0)
+        _latch["zeros"] = int(v.size - 1 - nz[-1])
+        if _latch["zeros"] < LATCH_ZEROS:
+            _latch["dismissed"] = False
+            _close_latch()
+            return False
+    else:
+        _latch["zeros"] += int(v.size)
+    if _latch["zeros"] < LATCH_ZEROS:
+        return False
+    if _latch["win"] is None and not _latch["dismissed"]:
+        name = detector_name(cfg)
+        text = (f"The {name} reads 0 counts during this {what}, not even dark counts. It has probably "
+                f"latched (switched to its normal state and stopped counting), for example after too much "
+                f"light or a bias current too close to the critical current. The {what} keeps running, "
+                f"but its counts are 0.\n\nReset sets the bias current to 0 and back. If it latches "
+                f"again, lower the light or the bias (SNSPD section).")
+        print(f"WARNING: {text}")
+        logging.getLogger(__name__).warning("%s latched? The %s reads 0 counts.", name, what)
+        _latch["win"] = "opening"
+        widget.after(10, lambda: _show_latch(widget, f"{name} latched?", text))
+    return True
+
+
+def _close_latch():
+    win = _latch["win"]
+    _latch["win"] = None
+    if win is None or win == "opening":
+        return
+    try:
+        win.destroy()
+        print("SNSPD counts are back; the latch warning closed.")
+    except Exception:
+        pass
+
+
+def _show_latch(widget, title, text):
+    import tkinter as tk
+    from tkinter import ttk
+    if _latch["win"] != "opening":
+        return  # counts came back before the window opened
+    try:
+        top = widget.winfo_toplevel()
+        win = tk.Toplevel(top)
+        win.title(title)
+        win.transient(top)
+        win.resizable(False, False)
+        scale = max(1.0, win.winfo_fpixels("1i") / 96.0)
+        body = ttk.Frame(win, padding=int(14 * scale))
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=text, wraplength=int(380 * scale), justify="left").pack(anchor="w")
+        ttk.Label(body, text="This closes by itself once counts come in.",
+                  wraplength=int(380 * scale), justify="left").pack(anchor="w", pady=(int(6 * scale), 0))
+        row = ttk.Frame(body)
+        row.pack(anchor="e", pady=(int(10 * scale), 0))
+        state = ttk.Label(row, text="")
+        state.pack(side="left", padx=(0, int(8 * scale)))
+        if latch_reset["fn"] is not None:
+            def reset():
+                state.configure(text="Resetting…")
+                btn.configure(state="disabled")
+
+                def done(ok, result):
+                    try:
+                        state.configure(text="Bias cycled." if ok else "Reset failed (see Log).")
+                        btn.configure(state="normal")
+                    except tk.TclError:
+                        pass
+                latch_reset["fn"](done)
+            btn = ttk.Button(row, text="Reset (bias to 0 and back)", command=reset)
+            btn.pack(side="left", padx=(0, int(6 * scale)))
+
+        def ok():  # stays closed until counts come back
+            _latch["win"], _latch["dismissed"] = None, True
+            win.destroy()
+        ttk.Button(row, text="OK", command=ok).pack(side="left")
+        win.protocol("WM_DELETE_WINDOW", ok)
+        win.update_idletasks()
+        x = top.winfo_rootx() + (top.winfo_width() - win.winfo_reqwidth()) // 2
+        y = top.winfo_rooty() + (top.winfo_height() - win.winfo_reqheight()) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        _latch["win"] = win
+    except tk.TclError:
+        _latch["win"] = None

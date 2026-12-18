@@ -525,6 +525,7 @@ class ScopePanel:
             first, self._zero_checked = not self._zero_checked, True
             if not (first and counters.warn_if_no_counts(self.plot_frame, ys, self.cfg, "scope run")):
                 counters.clear_no_counts_warning(ys)
+            counters.check_latched(self.plot_frame, ys, self.cfg, "scope run")
         self.data_x.extend(xs)
         self.data_y.extend(ys)
         if ys:

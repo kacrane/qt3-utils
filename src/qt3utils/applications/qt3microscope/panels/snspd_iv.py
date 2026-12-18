@@ -1,0 +1,473 @@
+"""
+Critical current check tab (TQLM, Kendall 2026-12-18), opened from the SNSPD
+drawer section. It does what the driver's IV curve web page (/ivcurve) does,
+for the scope's channel only:
+
+  - IV scan: Start, Stop and Increment (µA) and Integration (ms), ▶/■. The
+    driver sweeps the bias and records the monitor voltage (left plot,
+    "Mon. (V)") and the counts (right plot) at each step. As on the web page,
+    the driver runs the scan on all of its channels at once; this tab shows
+    the scope's channel. The bias goes back to its value when the scan ends.
+  - Save…: the channel's scan as a CSV (bias µA, monitor V, counts).
+  - Automatic bias finder: the dark counts (Hz) wanted for the channel,
+    Search/Stop, the bias the driver found, and "Use found bias".
+
+While a scan or a search runs the photon counter is claimed, so the scope
+and the scans wait (they would read the swept bias). Close the tab with
+"Close tab" or a middle-click on it.
+"""
+
+import csv
+import logging
+import os
+import time
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from qt3utils.applications.qt3microscope import savedir
+from qt3utils.applications.qt3microscope.theme import C
+from qt3utils.applications.qt3microscope.widgets import StatusLine, ToolTip
+
+logger = logging.getLogger(__name__)
+
+TAB_TEXT = "  Critical current  "
+POLL_MS = 1000
+
+
+class CriticalCurrentTab:
+    def __init__(self, panel):
+        self.panel = panel
+        self.hub = panel.hub
+        self.host, self.port, self.ch = panel.host, panel.port, panel.channel
+        root = panel.section.body.winfo_toplevel()
+        self.scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+        self.notebook = getattr(self.hub, "notebook", None)
+        if self.notebook is not None:
+            self.win = ttk.Frame(self.notebook)
+            pages = getattr(self.hub, "tab_pages", {}) or {}
+            after = pages.get("XYZ Optimization") or pages.get("Line scan")
+            index = "end"
+            if after is not None:
+                try:
+                    i = self.notebook.index(after) + 1
+                    if i < self.notebook.index("end"):
+                        index = i
+                except tk.TclError:
+                    pass
+            self.notebook.insert(index, self.win, text=TAB_TEXT)
+            self.notebook.select(self.win)
+            self._middle = self.notebook.bind("<Button-2>", self._middle_click, add="+")
+        else:
+            self.win = tk.Toplevel(root)
+            self.win.title(f"SNSPD critical current check (channel {self.ch})")
+            self.win.configure(bg=C.bg)
+            self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.worker = self.hub.worker("snspd control")  # same worker as the section: one at a time
+        self.iv, self.ic = [], []
+        self.mode = None       # "scan" or "search" while one runs
+        self._claim = None
+        self._seen_running = False
+        self._poll_job = None
+        self._closed = False
+        self._dark_all = None  # the driver's dark count list (all channels)
+        self.found = None
+        self._build()
+        self._load()
+
+    def px(self, v):
+        return int(round(v * self.scale))
+
+    # -- layout -----------------------------------------------------------------
+    def _build(self):
+        body = ttk.Frame(self.win, padding=self.px(10))
+        body.pack(fill="both", expand=True)
+        head = ttk.Frame(body)
+        head.pack(fill="x")
+        ttk.Label(head, text=f"SNSPD critical current check — channel {self.ch}",
+                  font=("TkDefaultFont", 12, "bold")).pack(side="left")
+        close_btn = ttk.Button(head, text="Close tab", command=self.close)
+        close_btn.pack(side="right")
+        ToolTip(close_btn, "Closes this tab (also: middle-click the tab). The SNSPD section opens it again.")
+
+        plots = ttk.Frame(body)
+        plots.pack(fill="both", expand=True, pady=(self.px(8), self.px(8)))
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+        self.fig = Figure(figsize=(9, 3.4), dpi=96)
+        self.ax_iv = self.fig.add_subplot(1, 2, 1)
+        self.ax_ic = self.fig.add_subplot(1, 2, 2)
+        self.canvas = FigureCanvasTkAgg(self.fig, master=plots)
+        self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        self._draw()
+
+        scan = ttk.LabelFrame(body, text="IV scan", padding=(8, 4, 8, 6))
+        scan.pack(fill="x")
+        self.vars = {}
+        for col, (key, label, step, width) in enumerate((("IVScanStart", "Start (µA)", 1.0, 7),
+                                                         ("IVScanEnd", "Stop (µA)", 1.0, 7),
+                                                         ("IVScanIncrement", "Increment (µA)", 0.1, 7),
+                                                         ("InptMeasurementPeriod", "Integration (ms)", 10, 7))):
+            ttk.Label(scan, text=label).grid(row=0, column=col, sticky="w", padx=(0, 10))
+            var = tk.StringVar(value="")
+            box = ttk.Spinbox(scan, from_=0 if key != "IVScanIncrement" else -100, to=60000 if "Period" in key
+                              else 100, increment=step, width=width, textvariable=var)
+            box.grid(row=1, column=col, sticky="w", padx=(0, 10))
+            self.vars[key] = var
+        self.scan_btn = tk.Button(scan, text="▶ Scan", width=9, bg=C.go, fg="white", activebackground=C.go,
+                                  activeforeground="white", command=self.toggle_scan)
+        self.scan_btn.grid(row=1, column=4, padx=(6, 6))
+        ToolTip(self.scan_btn, "Start (or stop) the driver's IV scan with these settings. The driver sweeps "
+                               "every channel; this tab shows channel %d." % self.ch)
+        self.save_btn = ttk.Button(scan, text="Save…", command=self.save_csv)
+        self.save_btn.grid(row=1, column=5)
+        ToolTip(self.save_btn, f"Save channel {self.ch}'s scan as a CSV (bias, monitor voltage, counts).")
+        ttk.Button(scan, text="Read last scan", command=self._load_history).grid(row=1, column=6, padx=(6, 0))
+
+        auto = ttk.LabelFrame(body, text="Automatic bias current finder", padding=(8, 4, 8, 6))
+        auto.pack(fill="x", pady=(self.px(8), 0))
+        ttk.Label(auto, text="Dark counts (Hz)").grid(row=0, column=0, sticky="w", padx=(0, 10))
+        ttk.Label(auto, text="Found bias (µA)").grid(row=0, column=1, sticky="w", padx=(0, 10))
+        self.dark_var = tk.StringVar(value="")
+        ttk.Spinbox(auto, from_=0, to=1e7, increment=5, width=9, textvariable=self.dark_var).grid(
+            row=1, column=0, sticky="w", padx=(0, 10))
+        self.found_var = tk.StringVar(value="—")
+        ttk.Label(auto, textvariable=self.found_var, font=("TkDefaultFont", 10, "bold")).grid(
+            row=1, column=1, sticky="w", padx=(0, 10))
+        self.search_btn = ttk.Button(auto, text="Search", command=self.toggle_search)
+        self.search_btn.grid(row=1, column=2, padx=(0, 6))
+        self.use_btn = ttk.Button(auto, text="Use found bias", command=self.use_found, state="disabled")
+        self.use_btn.grid(row=1, column=3)
+        ttk.Label(auto, text="Make sure the detector sees no light during the search.",
+                  foreground=C.faint).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+
+        self.msg = StatusLine(self.hub, "Critical current")
+        self.status = ttk.Label(body, text="", foreground=C.muted)
+        self.status.pack(anchor="w", pady=(self.px(6), 0))
+
+    def _say(self, text, level="info", log=True):
+        self.status.configure(text=text, foreground=C.red if level == "warning" else C.muted)
+        if log:
+            self.msg.set(text, level)  # also to the Log
+
+    def _draw(self):
+        for ax, pts, title, ylabel in ((self.ax_iv, self.iv, "Critical current check", "Mon. (V)"),
+                                       (self.ax_ic, self.ic, "Counts vs. bias current", "Counts")):
+            ax.clear()
+            ax.set_title(title, fontsize=10)
+            ax.set_xlabel("Bias current (µA)", fontsize=9)
+            ax.set_ylabel(ylabel, fontsize=9)
+            ax.tick_params(labelsize=8)
+            ax.grid(True, alpha=0.3)
+            if pts:
+                xs, ys = zip(*pts)
+                ax.plot(xs, ys, ".-", color="deeppink", ms=3, lw=1)
+            bias = self.panel.bias
+            if bias is not None:
+                ax.axvline(bias, color="gray", lw=0.8, ls="--")
+        self.fig.tight_layout()
+        self.canvas.draw_idle()
+
+    # -- driver -------------------------------------------------------------------
+    def _load(self):
+        from qt3utils.hardware.singlequantum import websq_bias as wb
+
+        def job():
+            vals = {k: wb.request(self.host, self.port, k) for k in
+                    ("IVScanStart", "IVScanEnd", "IVScanIncrement", "InptMeasurementPeriod",
+                     "DarkCountsAutoIV", "BiasCurrentAutoIV", "IVScanEnable", "StartAutoIV")}
+            vals["history"] = wb.iv_history(self.host, self.port, self.ch)
+            return vals
+        self._say("Reading the driver's IV settings…", log=False)
+        self.worker.submit("read SNSPD IV settings", job, self._loaded)
+
+    def _loaded(self, ok, vals):
+        if self._closed:
+            return
+        if not ok:
+            self._say(f"Could not read the driver: {vals!r}", "warning")
+            return
+        for key, var in self.vars.items():
+            if vals.get(key) is not None:
+                var.set(str(vals[key]))
+        if not self.vars["InptMeasurementPeriod"].get():
+            self.vars["InptMeasurementPeriod"].set("100")
+        dark = vals.get("DarkCountsAutoIV")
+        if isinstance(dark, list):
+            self._dark_all = dark
+            if len(dark) >= self.ch:
+                self.dark_var.set(f"{float(dark[self.ch - 1]):.0f}")
+        self._show_found(vals.get("BiasCurrentAutoIV"))
+        self.iv, self.ic = vals["history"]
+        self._draw()
+        missing = [k for k in self.vars if vals.get(k) is None]
+        self._say("Ready." + (f" The driver did not give {', '.join(missing)}." if missing else "")
+                  + (" Last scan loaded." if self.iv or self.ic else ""))
+        if vals.get("IVScanEnable") is True or vals.get("StartAutoIV") is True:
+            self._say("The driver is already running a scan or search (started elsewhere).", "warning")
+
+    def _load_history(self):
+        from qt3utils.hardware.singlequantum.websq_bias import iv_history
+        self.worker.submit("read SNSPD IV history", lambda: iv_history(self.host, self.port, self.ch),
+                           self._history_done)
+
+    def _history_done(self, ok, result):
+        if self._closed:
+            return
+        if ok:
+            self.iv, self.ic = result
+            self._draw()
+            if not self.mode:
+                self._say(f"Last scan: {len(self.iv)} IV points, {len(self.ic)} count points.")
+        else:
+            self._say(f"Could not read the scan: {result!r}", "warning")
+
+    def _show_found(self, found):
+        try:
+            self.found = float(found[self.ch - 1]) if isinstance(found, list) else None
+        except (IndexError, TypeError, ValueError):
+            self.found = None
+        if self.found:
+            self.found_var.set(f"{self.found:.2f}")
+            self.use_btn.configure(state="normal")
+        else:
+            self.found = None
+            self.found_var.set("—")
+            self.use_btn.configure(state="disabled")
+
+    # -- claim the counter ------------------------------------------------------
+    def _take_counter(self, reason):
+        from qt3utils.applications.qt3microscope.hub import COUNTER
+        scope = self.panel.scope
+        if scope is not None and getattr(scope, "running", False):
+            self._say("Stop the scope first: it reads the SNSPD.", "warning")
+            return False
+        held = self.hub.holder(COUNTER)
+        if held:
+            self._say(f"Wait: {held}", "warning")
+            return False
+        self._claim = self.hub.claim(reason, COUNTER)
+        return self._claim is not None
+
+    def _free_counter(self):
+        if self._claim is not None:
+            self._claim.release()
+            self._claim = None
+        from qt3utils.hardware.singlequantum.websq_bias import forget_period
+        forget_period(self.host, self.port)
+
+    # -- IV scan ------------------------------------------------------------------
+    def toggle_scan(self):
+        if self.mode == "scan":
+            self._stop("scan")
+            return
+        if self.mode:
+            return
+        try:
+            start, end, inc = (float(self.vars[k].get()) for k in ("IVScanStart", "IVScanEnd", "IVScanIncrement"))
+            period = int(float(self.vars["InptMeasurementPeriod"].get()))
+        except ValueError:
+            self._say("Start, Stop, Increment and Integration must be numbers.", "warning")
+            return
+        if inc == 0 or (end - start) / inc <= 0:
+            self._say("The Increment must step from Start toward Stop.", "warning")
+            return
+        if not 10 <= period <= 60000:
+            self._say("Integration must be 10 to 60000 ms.", "warning")
+            return
+        if not self._take_counter("An SNSPD IV scan is running."):
+            return
+        from qt3utils.hardware.singlequantum import websq_bias as wb
+
+        def job():
+            wb.set_value(self.host, self.port, "IVScanStart", start)
+            wb.set_value(self.host, self.port, "IVScanEnd", end)
+            wb.set_value(self.host, self.port, "IVScanIncrement", inc)
+            wb.set_period(self.host, self.port, period)
+            return wb.iv_scan(self.host, self.port, True)
+        self.mode, self._seen_running, self._started = "scan", False, time.monotonic()
+        self.iv, self.ic = [], []
+        self._draw()
+        self._buttons()
+        self._say(f"IV scan {start:g} → {end:g} µA in {inc:g} µA steps, {period} ms each…")
+        self.worker.submit("start SNSPD IV scan", job, self._started_done)
+
+    def _started_done(self, ok, result):
+        if self._closed:
+            return
+        if not ok:
+            self._finish(f"Could not start: {result!r}", "warning")
+            return
+        self._poll_job = self.win.after(POLL_MS, self._poll)
+
+    def _poll(self):
+        self._poll_job = None
+        if self._closed or not self.mode:
+            return
+        from qt3utils.hardware.singlequantum import websq_bias as wb
+        mode = self.mode
+
+        def job():
+            if mode == "scan":
+                return wb.request(self.host, self.port, "IVScanEnable"), wb.iv_history(self.host, self.port, self.ch)
+            return wb.request(self.host, self.port, "StartAutoIV"), wb.request(self.host, self.port,
+                                                                                  "BiasCurrentAutoIV")
+        self.worker.submit("poll SNSPD IV", job, self._polled, quiet=True)
+
+    def _polled(self, ok, result):
+        if self._closed or not self.mode:
+            return
+        if not ok:
+            self._say(f"Lost the driver: {result!r}", "warning")
+            self._poll_job = self.win.after(POLL_MS, self._poll)
+            return
+        running, data = result
+        if self.mode == "scan":
+            self.iv, self.ic = data
+            self._draw()
+            self._say(f"IV scan running: {len(self.iv)} points.", log=False)
+        else:
+            self._show_found(data)
+        if running is True:
+            self._seen_running = True
+        elapsed = time.monotonic() - self._started
+        # Done once the driver says so (or never said it ran, after a few seconds).
+        if running is False and (self._seen_running or elapsed > 5):
+            what = "IV scan" if self.mode == "scan" else "Bias search"
+            self._finish(f"{what} finished." + (f" Found {self.found:.2f} µA." if self.mode == "search"
+                                                and self.found else ""))
+            return
+        self._poll_job = self.win.after(POLL_MS, self._poll)
+
+    def _stop(self, mode):
+        from qt3utils.hardware.singlequantum import websq_bias as wb
+        fn = wb.iv_scan if mode == "scan" else wb.auto_bias
+        self._say("Stopping…")
+        self.worker.submit("stop SNSPD IV", lambda: fn(self.host, self.port, False),
+                           lambda ok, r: self._finish("Stopped." if ok else f"Stop failed: {r!r}",
+                                                      "info" if ok else "warning"))
+
+    def _finish(self, text, level="info"):
+        if self._poll_job is not None:
+            try:
+                self.win.after_cancel(self._poll_job)
+            except tk.TclError:
+                pass
+            self._poll_job = None
+        was = self.mode
+        self.mode = None
+        self._free_counter()
+        if self._closed:
+            return
+        self._buttons()
+        self._say(text, level)
+        if was == "scan":
+            self._load_history()
+        self.panel.read_now()  # the bias as the driver left it
+
+    def _buttons(self):
+        scanning, searching = self.mode == "scan", self.mode == "search"
+        self.scan_btn.configure(text="■ Stop" if scanning else "▶ Scan",
+                                bg=C.stop if scanning else C.go, activebackground=C.stop if scanning else C.go,
+                                state="normal" if not searching else "disabled")
+        self.search_btn.configure(text="Stop" if searching else "Search",
+                                  state="normal" if not scanning else "disabled")
+
+    # -- bias finder --------------------------------------------------------------
+    def toggle_search(self):
+        if self.mode == "search":
+            self._stop("search")
+            return
+        if self.mode:
+            return
+        try:
+            dark = float(self.dark_var.get())
+        except ValueError:
+            self._say("Dark counts must be a number.", "warning")
+            return
+        if not messagebox.askokcancel("Bias current finder", "Make sure the SNSPD sees no light (laser off "
+                                      "or blocked), then press OK to search.", parent=self.win):
+            return
+        if not self._take_counter("An SNSPD bias search is running."):
+            return
+        from qt3utils.hardware.singlequantum import websq_bias as wb
+        ch = self.ch
+
+        def job():
+            arr = wb.request(self.host, self.port, "DarkCountsAutoIV")
+            if not isinstance(arr, list) or len(arr) < ch:
+                n = wb.request(self.host, self.port, "NumberOfDetectors") or ch
+                arr = [0.0] * max(int(n), ch)
+            arr = [float(a) for a in arr]
+            arr[ch - 1] = dark
+            wb.set_value(self.host, self.port, "DarkCountsAutoIV", arr)
+            return wb.auto_bias(self.host, self.port, True)
+        self.mode, self._seen_running, self._started = "search", False, time.monotonic()
+        self._buttons()
+        self._say(f"Searching for the bias that gives {dark:g} dark counts/s…")
+        self.worker.submit("start SNSPD bias search", job, self._started_done)
+
+    def use_found(self):
+        if self.found is None:
+            return
+        self.panel.set_bias(self.found, lambda ok, r: self._draw())
+
+    # -- save ---------------------------------------------------------------------
+    def save_csv(self):
+        if not self.iv and not self.ic:
+            self._say("No scan to save yet.", "warning")
+            return
+        name = time.strftime(f"snspd_ch{self.ch}_iv_%Y%m%d_%H%M%S.csv")
+        path = filedialog.asksaveasfilename(parent=self.win, initialdir=savedir.initial_dir(), initialfile=name,
+                                            defaultextension=".csv", filetypes=[("CSV", "*.csv")])
+        if not path:
+            return
+        ic = dict(self.ic)
+        rows = {b: [b, v, ic.get(b)] for b, v in self.iv}
+        for b, c in self.ic:
+            rows.setdefault(b, [b, None, c])
+        with open(path, "w", newline="", encoding="utf-8") as f:
+            w = csv.writer(f)
+            w.writerow([f"# SNSPD channel {self.ch}, driver {self.host}, saved {time.strftime('%Y-%m-%d %H:%M:%S')}"])
+            w.writerow(["bias_uA", "monitor_V", "counts"])
+            for b in sorted(rows):
+                w.writerow(rows[b])
+        savedir.remember(os.path.dirname(path))
+        self._say(f"Saved {path}")
+
+    # -- tab ------------------------------------------------------------------------
+    def _middle_click(self, event):
+        try:
+            index = self.notebook.index(f"@{event.x},{event.y}")
+            if self.notebook.tabs()[index] == str(self.win):
+                self.close()
+        except (tk.TclError, IndexError):
+            pass
+
+    def lift(self):
+        if self.notebook is not None:
+            try:
+                self.notebook.select(self.win)
+            except tk.TclError:
+                pass
+        else:
+            self.win.lift()
+
+    def close(self):
+        if self.mode and not messagebox.askyesno("Critical current", "Stop the running scan and close?",
+                                                 parent=self.win):
+            return
+        if self.mode:
+            self._stop(self.mode)
+        self._closed = True
+        self._free_counter()
+        self.panel.iv_tab = None
+        if self.notebook is not None:
+            try:
+                self.notebook.unbind("<Button-2>", self._middle)
+            except tk.TclError:
+                pass
+            try:
+                self.notebook.forget(self.win)
+            except tk.TclError:
+                pass
+        self.win.destroy()

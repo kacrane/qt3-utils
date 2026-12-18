@@ -690,7 +690,8 @@ class MicroscopeWindow:
               ("superk", "superk", "_build_superk"),
               ("power", "power", "_build_power"),
               ("stage", "stage", "_build_stage"),
-              ("flippers", "flippers", "_build_flippers"))
+              ("flippers", "flippers", "_build_flippers"),
+              ("snspd", "snspd", "_build_snspd"))
 
     def _attach_panels(self):
         """Put a working panel in each drawer section the profile has hardware for."""
@@ -784,6 +785,14 @@ class MicroscopeWindow:
         from qt3utils.applications.qt3microscope.panels.flippers import FlippersPanel
         return FlippersPanel(section, self.hub, hw["flippers"], set_status=self._chip_setter("flippers"))
 
+    def _build_snspd(self, section, hw):
+        from qt3utils.applications.qt3microscope import counters
+        from qt3utils.applications.qt3microscope.panels.snspd import SnspdPanel
+        panel = SnspdPanel(section, self.hub, hw["snspd"], scale=self.scale)
+        panel.scope = self.panels.get("scope")  # the critical current check needs it stopped
+        counters.latch_reset["fn"] = panel.reset_latch  # the latch warning's Reset button
+        return panel
+
     # ----- SNSPD temperature chip (TQLM, 2026-12-18) -------------------------
     def _attach_snspd_temperature(self, hw):
         """Read the SNSPD temperature now and then; the chip shows only above
@@ -798,6 +807,9 @@ class MicroscopeWindow:
         except Exception:
             logger.exception("SNSPD temperature chip failed to start")
             return
+        if self.panels.get("snspd") is not None:  # the SNSPD section shows it too
+            self.snspd_temp.listeners.append(self.panels["snspd"].show_temperature)
+            self.CHIP_SECTIONS = dict(self.CHIP_SECTIONS, snspd_temp="snspd")
 
         def note_counting(what, go):
             self.snspd_temp.counting(what)

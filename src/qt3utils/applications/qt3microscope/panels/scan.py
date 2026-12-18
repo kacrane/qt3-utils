@@ -914,6 +914,7 @@ class ImageScanTab(_PlotTab):
             if not (i == 0 and counters.warn_if_no_counts(self.frame, result, self.engine.counter_cfg,
                                                           "image scan")):
                 counters.clear_no_counts_warning(result)
+            counters.check_latched(self.frame, result, self.engine.counter_cfg, "image scan")
             if self.shown is scan or self.pinned is scan:
                 self.redraw()
             self._gallery_update(scan)
@@ -1334,6 +1335,8 @@ class LineScanTab(_PlotTab):
         if not counters.warn_if_no_counts(self.frame, scan["data_y"], self.engine.counter_cfg,
                                           f"{scan['axis'].upper()} scan"):
             counters.clear_no_counts_warning(scan["data_y"])
+        counters.check_latched(self.frame, scan["data_y"], self.engine.counter_cfg,
+                               f"{scan['axis'].upper()} optimization")
         info = {}
         final, fitted = gaussian_peak(scan["data_x"], scan["data_y"], scan["start_position_axis"],
                                       scan["min_position"], scan["max_position"], info)
