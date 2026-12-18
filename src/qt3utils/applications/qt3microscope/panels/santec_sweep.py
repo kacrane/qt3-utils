@@ -45,7 +45,7 @@ from qt3utils.applications.qt3microscope import statefiles
 from qt3utils.applications.qt3microscope import savedir
 from qt3utils.applications.qt3microscope.util import mmss
 from qt3utils.applications.qt3microscope.theme import C
-from qt3utils.applications.qt3microscope.widgets import StatusLine, ToolTip
+from qt3utils.applications.qt3microscope.widgets import ScrollColumn, StatusLine, ToolTip
 # The measurement itself (no Tk): santec_sweep_run.py
 from qt3utils.applications.qt3microscope.panels.santec_sweep_run import SNSPD, Sweep, SweepRun
 
@@ -116,8 +116,9 @@ class SantecSweepTab:
 
     # -- GUI -----------------------------------------------------------------
     def _build(self):
-        left = ttk.Frame(self.frame, padding=(8, 8))
-        left.pack(side="left", fill="y")
+        column = ScrollColumn(self.frame, padding=(8, 8))  # scrolls when it doesn't fit
+        column.pack(side="left", fill="y")
+        left = column.inner
         self.left = left
         bold = ("TkDefaultFont", 11, "bold")
         r = 0

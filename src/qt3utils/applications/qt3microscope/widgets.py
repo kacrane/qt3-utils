@@ -273,8 +273,62 @@ class StatusLine:
             self.section.set_alert(text if level in ("warning", "error") else None)
 
 
+# ----- mouse wheel scrolling ---------------------------------------------------
+# One handler for the whole window: the wheel scrolls the innermost scroll
+# area under the pointer (drawer, a tab's settings column, the scan gallery),
+# unless the widget under the pointer uses the wheel itself (the camera's
+# sliders and zoom, lists, text, comboboxes).
+_SCROLLERS = {}  # str(canvas) -> canvas
+_OWN_WHEEL_CLASSES = {"Text", "Listbox", "Treeview", "TCombobox", "Scale", "TScale", "Spinbox", "TSpinbox"}
+_router_on = set()  # Tk interpreters that have the handler
+
+
+def scroll_with_wheel(canvas):
+    """Let the mouse wheel scroll canvas while the pointer is over it or its contents."""
+    _SCROLLERS[str(canvas)] = canvas
+    canvas.bind("<Destroy>", lambda e: _SCROLLERS.pop(str(canvas), None), add="+")
+    interp = str(canvas.winfo_toplevel().tk)
+    if interp not in _router_on:
+        _router_on.add(interp)
+        for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind_all(seq, _route_wheel, add="+")
+
+
+def _wheel_steps(event):
+    if getattr(event, "num", None) == 4:
+        return -1
+    if getattr(event, "num", None) == 5:
+        return 1
+    delta = getattr(event, "delta", 0) or 0
+    if not delta:
+        return 0
+    steps = int(-delta / 120)  # Windows: 120 per notch; macOS sends small deltas
+    return steps or (-1 if delta > 0 else 1)
+
+
+def _route_wheel(event):
+    try:
+        w = event.widget.winfo_containing(event.x_root, event.y_root)
+    except (tk.TclError, AttributeError, KeyError):
+        return None
+    while w is not None:
+        if str(w) in _SCROLLERS:
+            canvas = _SCROLLERS[str(w)]
+            top, bottom = canvas.yview()
+            if top > 0.0 or bottom < 1.0:  # only when the contents don't fit
+                canvas.yview_scroll(_wheel_steps(event), "units")
+            return "break"
+        try:
+            if w.winfo_class() in _OWN_WHEEL_CLASSES or w.bind("<MouseWheel>") or w.bind("<Button-4>"):
+                return None  # it scrolls or changes its own value
+        except tk.TclError:
+            return None
+        w = w.master
+    return None
+
+
 class ScrollableFrame(ttk.Frame):
-    """A vertical scroll area; put children in .inner."""
+    """A vertical scroll area that fills its space; put children in .inner."""
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -287,9 +341,7 @@ class ScrollableFrame(ttk.Frame):
         self.bar.pack(side="right", fill="y")
         self.inner.bind("<Configure>", lambda e: self._update())
         self.canvas.bind("<Configure>", self._on_canvas)
-        # Scroll only while the pointer is over the drawer.
-        self.canvas.bind("<Enter>", lambda e: self.canvas.bind_all("<MouseWheel>", self._wheel))
-        self.canvas.bind("<Leave>", lambda e: self.canvas.unbind_all("<MouseWheel>"))
+        scroll_with_wheel(self.canvas)
 
     def _on_canvas(self, event):
         self.canvas.itemconfigure(self._win, width=event.width)
@@ -298,9 +350,50 @@ class ScrollableFrame(ttk.Frame):
     def _update(self):
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
 
-    def _wheel(self, event):
-        if self.inner.winfo_reqheight() > self.canvas.winfo_height():
-            self.canvas.yview_scroll(int(-event.delta / 120), "units")
+
+class ScrollColumn(ttk.Frame):
+    """A settings column beside a plot (the tabs' left side). As wide as its
+    contents (or fix_width()), as tall as the space it is given, and it
+    scrolls, with a scrollbar that shows only when the contents are taller
+    than the space (e.g. with the scope and Log opened up). Put children in
+    .inner, which takes the padding."""
+
+    def __init__(self, parent, padding=0):
+        super().__init__(parent)
+        self.canvas = tk.Canvas(self, highlightthickness=0, bd=0, width=1, height=1)
+        self.bar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.inner = ttk.Frame(self.canvas, padding=padding)
+        self._win = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.canvas.configure(yscrollcommand=self._bar_set)
+        self.canvas.pack(side="left", fill="y", expand=True)
+        self._fixed = None
+        self._bar_shown = False
+        self.inner.bind("<Configure>", lambda e: self._update(), add="+")
+        self.canvas.bind("<Configure>", lambda e: self._update(), add="+")
+        scroll_with_wheel(self.canvas)
+
+    def fix_width(self, width):
+        """Keep the column this wide (pixels) whatever its contents ask for."""
+        self._fixed = int(width)
+        self._update()
+
+    def _update(self):
+        width = self._fixed or self.inner.winfo_reqwidth()
+        if int(self.canvas.cget("width")) != width:
+            self.canvas.configure(width=width)
+        self.canvas.itemconfigure(self._win, width=width)
+        self.canvas.configure(scrollregion=(0, 0, width, self.inner.winfo_reqheight()))
+
+    def _bar_set(self, first, last):
+        self.bar.set(first, last)
+        need = float(first) > 0.0 or float(last) < 1.0
+        if need != self._bar_shown:
+            self._bar_shown = need
+            if need:
+                self.bar.pack(side="right", fill="y")
+            else:
+                self.bar.pack_forget()
+                self.canvas.yview_moveto(0)
 
 
 class XYMicrometerBox(ttk.Frame):

@@ -30,7 +30,7 @@ from tkinter import filedialog, ttk
 
 import numpy as np
 
-from qt3utils.applications.qt3microscope.widgets import GRAY, RED, StatusLine
+from qt3utils.applications.qt3microscope.widgets import GRAY, RED, ScrollColumn, StatusLine, scroll_with_wheel
 from qt3utils.applications.qt3microscope import counters, savedir, statefiles
 from qt3utils.applications.qt3microscope.util import mmss, qt3utils_version
 # Scan range and peak fitting (no Tk, so the tests can run them): scan_fit.py
@@ -255,8 +255,10 @@ class _PlotTab:
         self.shown = None
         self.frame = ttk.Frame(parent)
         self.frame.pack(fill="both", expand=True)
-        self.left = ttk.Frame(self.frame, padding=(8, 8))
-        self.left.pack(side="left", fill="y")
+        # Settings column: scrolls when it doesn't fit (scope and Log opened up).
+        self.left_column = ScrollColumn(self.frame, padding=(8, 8))
+        self.left_column.pack(side="left", fill="y")
+        self.left = self.left_column.inner
         right = ttk.Frame(self.frame)
         right.pack(side="left", fill="both", expand=True)
         top = ttk.Frame(right, padding=(4, 6))
@@ -325,8 +327,7 @@ class _PlotTab:
             if var:
                 w.configure(textvariable=var)
             w.configure(wraplength=width - pad)
-        self.left.configure(width=width)
-        self.left.grid_propagate(False)  # height still comes from pack(fill="y")
+        self.left_column.fix_width(width)
 
     def _fit_to_widget(self, _event=None):
         widget = self.canvas.get_tk_widget()
@@ -593,20 +594,8 @@ class ImageScanTab(_PlotTab):
         self.gal_canvas.create_window((0, 0), window=self.gal_inner, anchor="nw")
         self.gal_inner.bind("<Configure>", lambda e: self.gal_canvas.configure(
             scrollregion=self.gal_canvas.bbox("all")))
-        for w in (self.gal_canvas, self.gal_inner):
-            w.bind("<Enter>", lambda e: self._wheel(True))
-            w.bind("<Leave>", lambda e: self._wheel(False))
+        scroll_with_wheel(self.gal_canvas)
         self.thumbs = {}  # scan id -> {"frame", "img", "photo", "pin", "x"}
-
-    def _wheel(self, on):
-        top = self.gal_canvas.winfo_toplevel()
-        if on:
-            top.bind_all("<MouseWheel>", lambda e: self.gal_canvas.yview_scroll(-1 if e.delta > 0 else 1, "units"))
-            top.bind_all("<Button-4>", lambda e: self.gal_canvas.yview_scroll(-1, "units"))
-            top.bind_all("<Button-5>", lambda e: self.gal_canvas.yview_scroll(1, "units"))
-        else:
-            for seq in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-                top.unbind_all(seq)
 
     def _thumb_photo(self, scan):
         from PIL import Image, ImageTk

@@ -30,7 +30,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 from qt3utils.applications.qt3microscope.theme import C
-from qt3utils.applications.qt3microscope.widgets import FgLabel, StatusLine, ToolTip
+from qt3utils.applications.qt3microscope.widgets import FgLabel, ScrollColumn, StatusLine, ToolTip
 from qt3utils.applications.qt3microscope.panels.power_cal_files import CalibrationFilesDialog
 
 logger = logging.getLogger(__name__)
@@ -149,8 +149,9 @@ class CalibrateTab:
 
         body = ttk.Frame(self.win)
         body.pack(fill="both", expand=True)
-        left = ttk.Frame(body)
-        left.pack(side="left", fill="y", padx=(0, 4))
+        column = ScrollColumn(body)  # scrolls when it doesn't fit
+        column.pack(side="left", fill="y", padx=(0, 4))
+        left = column.inner
         right = ttk.Frame(body)
         right.pack(side="left", fill="both", expand=True)
         self._left = left

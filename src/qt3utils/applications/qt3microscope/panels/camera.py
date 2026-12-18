@@ -38,7 +38,7 @@ from tkinter import filedialog, ttk
 import numpy as np
 
 from qt3utils.applications.qt3microscope import savedir, statefiles
-from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, RED, ToolTip
+from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, ORANGE, RED, ScrollColumn, ToolTip
 from qt3utils.applications.qt3microscope.theme import C
 # The camera's own thread (no Tk): camera_stream.py
 from qt3utils.applications.qt3microscope.panels.camera_stream import CameraStream
@@ -131,8 +131,9 @@ class CameraTab:
 
     # ----- layout -----
     def _build(self):
-        left = ttk.Frame(self.page, padding=(10, 8))
-        left.pack(side="left", fill="y")
+        column = ScrollColumn(self.page, padding=(10, 8))  # scrolls when it doesn't fit
+        column.pack(side="left", fill="y")
+        left = column.inner
         right = ttk.Frame(self.page)
         right.pack(side="left", fill="both", expand=True)
 
