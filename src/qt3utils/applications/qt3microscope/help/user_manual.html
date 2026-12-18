@@ -88,6 +88,7 @@
 <li><strong>Start</strong> begins reading; <strong>Pause</strong> stops it and keeps the trace; <strong>Reset</strong> clears the trace. The header's Start/Pause buttons work while the scope is folded.</li>
 <li><strong>Time per sample (s)</strong> sets how long each point counts (default 0.01 s).</li>
 <li><strong>Raw counts</strong> shows counts per sample instead of counts per second.</li>
+<li><strong>Signal</strong> (behind the ⚙) picks the photon counter or one of the photodiodes, shown in volts. Change it after Reset. A photodiode keeps running during scans, pauses while a Santec sweep uses the DAQ inputs, and moves the flip mirrors to its path first when automatic mirrors are on.</li>
 <li><strong>Save</strong> writes the trace. Choose PNG to get the picture plus an HDF5 file of the data with the same name, or HDF5 for the data only. The default name is <code>scope_YYYYMMDD_HHMMSS</code>.</li>
 </ul>
 <p>The scans share the photon counter with the scope: a scan pauses the scope while it runs and restarts it afterwards if it was running.</p>

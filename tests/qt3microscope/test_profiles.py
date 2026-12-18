@@ -85,6 +85,16 @@ class Profiles(unittest.TestCase):
             if power:
                 self.assertEqual(power.get("model", "qt3power"), "qt3power", name)
 
+    @unittest.skipUnless(_paths.have("tkinter"), "needs tkinter")
+    def test_scope_photodiodes(self):
+        """The scope's Signal dropdown: every photodiode once, with a unique label."""
+        from qt3utils.applications.qt3microscope.main import MicroscopeWindow
+        for name, p in profiles().items():
+            pds = MicroscopeWindow._photodiodes(p.get("hardware") or {})
+            self.assertTrue(pds, name)
+            self.assertEqual(len({d["label"] for d in pds}), len(pds), name)
+            self.assertEqual(len({(d["device"], d["channel"]) for d in pds}), len(pds), name)
+
 
 if __name__ == "__main__":
     unittest.main()

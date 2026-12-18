@@ -711,10 +711,28 @@ class MicroscopeWindow:
     def _build_scope(self, section, hw):
         from qt3utils.applications.qt3microscope.panels.scope import ScopePanel
         panel = ScopePanel(section, self.hub, hw["scope"], set_status=self._chip_setter("counts"),
-                           scale=self.scale)
+                           scale=self.scale, photodiodes=self._photodiodes(hw))
         if self.saved.get("scope_height"):
             panel.set_plot_height(self.px(self.saved["scope_height"]))
         return panel
+
+    @staticmethod
+    def _photodiodes(hw):
+        """The profile's photodiodes (power: and santec_sweep: detectors), once
+        per DAQ input, for the scope's Signal dropdown."""
+        found, seen = [], set()
+        for key in ("power", "santec_sweep"):
+            sec = hw.get(key) or {}
+            for d in sec.get("detectors") or []:
+                if not isinstance(d, dict) or not d.get("channel"):
+                    continue
+                where = (sec.get("device", "Dev1"), d["channel"])
+                if where in seen:
+                    continue
+                seen.add(where)
+                found.append({"name": d["name"], "label": d.get("label") or d["name"],
+                              "device": where[0], "channel": where[1], "path": d.get("path")})
+        return found
 
     def _build_laser(self, section, hw):
         from qt3utils.applications.qt3microscope.panels.laser import LaserPanel

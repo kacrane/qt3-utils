@@ -9,6 +9,14 @@ Start, Pause, Reset, Save) and the same HDF5 file layout as qt3scope.
 
 Samples are read on the hub's DAQ worker in short chunks (about 0.1 s each),
 so the power panel and later the scans can use the DAQ in between.
+
+Signal (behind the ⚙, 2026-12-18, from qt3scope's "Photodiode (AI1)"): the
+photon counter, or one of the profile's photodiodes (power: and santec_sweep:
+detectors), shown in volts. A photodiode is read on the DAQ worker in short
+hardware-timed bursts, keeps running during scans (it doesn't use the
+counter), pauses while a Santec sweep holds the analog inputs, and moves the
+flip mirrors to its path first when it has one (path: photodiode, with
+automatic mirrors on). The choice is remembered (qt3microscope_scope.json).
 """
 
 import datetime
@@ -21,7 +29,7 @@ from tkinter import filedialog, ttk
 
 from qt3utils.applications.qt3microscope import counters
 from qt3utils.applications.qt3microscope.widgets import GRAY, GREEN, RED, StatusLine, ToolTip
-from qt3utils.applications.qt3microscope import savedir
+from qt3utils.applications.qt3microscope import savedir, statefiles
 from qt3utils.applications.qt3microscope.util import qt3utils_version
 from qt3utils.applications.qt3microscope.theme import C, save_figure
 
@@ -32,6 +40,27 @@ DEFAULT_PLOT_HEIGHT = 130  # pixels at 96 dpi; drag the bar above the scope to c
 LABEL_PT, TICK_PT = 7, 6  # small text so the strip can be thin
 MAX_ALLOWED_SAMPLES = 1_000_000  # about 3 hours at 0.01 s per sample
 CHUNK_S = 0.1  # how long one DAQ job samples before handing the DAQ back
+AI_RATE_HZ = 10000.0  # photodiode signal: analog input sample rate
+STATE_FILE = "qt3microscope_scope.json"
+
+
+def read_ai_means(device, channel, per, k, rate_hz=AI_RATE_HZ):
+    """One hardware-timed burst of per * k samples on one analog input; the
+    mean of each block of per samples (k values, in volts)."""
+    import nidaqmx  # imported here so the window still opens without NI-DAQmx
+    from nidaqmx.constants import AcquisitionType
+
+    n = per * k
+    with nidaqmx.Task() as task:
+        task.ai_channels.add_ai_voltage_chan(f"{device}/{channel}", min_val=-10.0, max_val=10.0)
+        task.timing.cfg_samp_clk_timing(rate=rate_hz, sample_mode=AcquisitionType.FINITE, samps_per_chan=n)
+        data = task.read(number_of_samples_per_channel=n, timeout=n / rate_hz + 2.0)
+    data = [float(x) for x in (data if hasattr(data, "__len__") else [data])]
+    return [sum(data[i * per:(i + 1) * per]) / per for i in range(k)]
+
+
+def format_volts(v):
+    return f"{v * 1000:.1f} mV" if abs(v) < 1 else f"{v:.3f} V"
 
 
 def format_rate_short(value, is_rate):
@@ -66,12 +95,17 @@ class _ScopeMessages(StatusLine):
 
 
 class ScopePanel:
-    def __init__(self, section, hub, cfg, set_status=None, scale=1.0):
+    def __init__(self, section, hub, cfg, set_status=None, scale=1.0, photodiodes=None):
         self.section = section
         self.hub = hub
         # A DAQ counter shares the DAQ worker with the power panel and stage; the
         # SNSPD is its own device, so its slow reads get their own worker.
-        self.worker = hub.worker("daq" if counters.is_daq_counter(cfg) else "counter")
+        self.counter_worker = hub.worker("daq" if counters.is_daq_counter(cfg) else "counter")
+        self.worker = self.counter_worker  # the photodiode signal uses the DAQ worker
+        # Photodiodes the Signal dropdown offers: {name, label, device, channel, path}.
+        self.photodiodes = [dict(p) for p in (photodiodes or []) if p.get("channel")]
+        saved = statefiles.load(STATE_FILE).get("signal")
+        self.pd = next((p for p in self.photodiodes if p["name"] == saved), None)
         self.cfg = cfg
         self.scale = scale
         self.set_status = set_status or (lambda value, color: None)
@@ -109,6 +143,19 @@ class ScopePanel:
         self.raw_check = ttk.Checkbutton(self.section.settings(), text="Raw counts (not counts per second)",
                                          variable=self.raw_var)
         self.raw_check.pack(anchor="w")
+        self.signal_combo = None
+        if self.photodiodes:
+            row = ttk.Frame(self.section.settings())
+            row.pack(anchor="w", pady=(2, 0))
+            ttk.Label(row, text="Signal").pack(side="left")
+            names = [self._counter_choice()] + [p["label"] for p in self.photodiodes]
+            self.signal_var = tk.StringVar(value=self.pd["label"] if self.pd else names[0])
+            self.signal_combo = ttk.Combobox(row, textvariable=self.signal_var, values=names,
+                                             state="readonly", width=max(len(n) for n in names) + 1)
+            self.signal_combo.pack(side="left", padx=(4, 0))
+            self.signal_combo.bind("<<ComboboxSelected>>", lambda _e: self._signal_changed())
+            ToolTip(self.signal_combo, "What the scope shows: the photon counter (counts), or a photodiode "
+                    "on the DAQ (volts). Changes after Reset.")
         btns = ttk.Frame(ctrl)
         btns.grid(row=2, column=0, columnspan=3, sticky="w", pady=(3, 0))
         # One Start/Pause button; Reset and Save as icons with tooltips.
@@ -131,7 +178,28 @@ class ScopePanel:
 
 
     def _source_text(self):
+        if self.pd is not None:
+            return f"{self.pd['device']}/{self.pd['channel']}"
         return counters.source_text(self.cfg)
+
+    def _counter_choice(self):
+        return f"{counters.detector_name(self.cfg)} (photon counter)"
+
+    def _signal_changed(self):
+        if self.data_x or self.running or self._job_out:  # only after Reset
+            self.signal_var.set(self.pd["label"] if self.pd else self._counter_choice())
+            return
+        label = self.signal_var.get()
+        self.pd = next((p for p in self.photodiodes if p["label"] == label), None)
+        statefiles.update(STATE_FILE, {"signal": self.pd["name"] if self.pd else None}, what="scope signal")
+        self.raw_check.configure(state="disabled" if self.pd else "normal")
+        self.set_status("—", GRAY)
+        self._init_axes()
+
+    def _format(self, value, short=False):
+        if self.pd is not None:
+            return format_volts(value)
+        return format_rate_short(value, self.get_rate) if short else format_rate(value, self.get_rate)
 
     def _build_plot(self):
         try:
@@ -198,6 +266,8 @@ class ScopePanel:
         self.canvas.draw_idle()
 
     def _ylabel(self):
+        if self.pd is not None:
+            return "V" if getattr(self, "_short_ylabel", False) else "Voltage (V)"
         unit = "cts/s" if self.get_rate else "cts"
         return unit if getattr(self, "_short_ylabel", False) else f"Intensity ({unit})"
 
@@ -215,7 +285,8 @@ class ScopePanel:
 
     def _plot_title(self):
         """Detector and channel, in the plot's top left corner (was a line under the buttons)."""
-        self.ax.text(0.005, 0.97, f"{counters.detector_name(self.cfg)} on {self._source_text()}",
+        name = self.pd["name"] if self.pd is not None else counters.detector_name(self.cfg)
+        self.ax.text(0.005, 0.97, f"{name} on {self._source_text()}",
                      transform=self.ax.transAxes, ha="left", va="top", fontsize=TICK_PT, color=C.faint)
 
     def _update_plot(self, force=False):
@@ -256,7 +327,9 @@ class ScopePanel:
             b.configure(state="normal" if on else "disabled")
         state = "normal" if settings else "disabled"
         self.sample_time_entry.configure(state=state)
-        self.raw_check.configure(state=state)
+        self.raw_check.configure(state="disabled" if self.pd is not None else state)
+        if self.signal_combo is not None:
+            self.signal_combo.configure(state="readonly" if settings else "disabled")
 
     def _enable_buttons(self):
         """Fresh state: no data yet."""
@@ -264,7 +337,11 @@ class ScopePanel:
 
     # -- actions -----------------------------------------------------------
     def blocked(self):
-        """A reason (str) while a scan owns the counter, or ""."""
+        """A reason (str) while a scan owns the counter (or, for a photodiode,
+        a Santec sweep holds the analog inputs), or ""."""
+        if self.pd is not None:
+            from qt3utils.applications.qt3microscope.hub import ANALOG_IN
+            return self.hub.holder(ANALOG_IN)
         return self.hub.blocked()
 
     def start(self, _mirrors_ready=False):
@@ -274,9 +351,20 @@ class ScopePanel:
             self.msg_var.set(self.blocked())
             return
         if not _mirrors_ready:
+            go = lambda: self.start(_mirrors_ready=True)  # noqa: E731
+            if self.pd is not None:
+                # A photodiode behind the flip mirrors: move them to its path
+                # first (automatic mirrors on), as the Santec sweep does.
+                flippers = getattr(self.hub, "flippers", None)
+                path = self.pd.get("path")
+                if path and flippers is not None and path in getattr(flippers, "auto_targets", {}):
+                    flippers.auto_switch(path, go, label=f"Auto: {path.capitalize()}")
+                else:
+                    go()
+                return
             # Lets the flip mirrors move to the photon counter first (File >
             # Preferences) and the SNSPD temperature chip note it (hub.on_counting).
-            self.hub.before_counting("The scope", lambda: self.start(_mirrors_ready=True))
+            self.hub.before_counting("The scope", go)
             return
         if not self.data_x:  # sample time and raw counts only change after Reset
             try:
@@ -288,8 +376,9 @@ class ScopePanel:
                 self.msg_var.set("Time per sample must be between 0.001 and 60 s.")
                 return
             self.sample_time = st
-            self.get_rate = not bool(self.raw_var.get())
+            self.get_rate = self.pd is None and not bool(self.raw_var.get())
             self._init_axes()
+        self.worker = self.hub.worker("daq") if self.pd is not None else self.counter_worker
         self.running = True
         self._zero_checked = False  # warn if the first read is 0 counts
         self._set_buttons(start=False, pause=True, reset=False, save=False, settings=False)
@@ -299,6 +388,9 @@ class ScopePanel:
 
     def release_counter(self, callback):
         """Stop sampling (if running) so another tool can use the counter, then call callback(was_running)."""
+        if self.pd is not None:  # a photodiode doesn't use the counter: keep going
+            callback(False)
+            return
         if self.running or self._job_out:
             was = self.running
             self.running = False
@@ -327,6 +419,9 @@ class ScopePanel:
 
     # -- DAQ jobs (run on the DAQ worker thread) -----------------------------
     def _daq_start(self):
+        if self.pd is not None:
+            t0 = self.data_x[-1] if self.data_x else 0.0
+            return time.time() - t0
         if self.counter is None:
             self.counter = counters.make_counter(self.cfg, self.sample_time)
         self.counter.start()
@@ -341,7 +436,17 @@ class ScopePanel:
         t0 = self.data_x[-1] if self.data_x else 0.0
         return time.time() - t0  # time origin so the trace continues after a pause
 
+    def _ai_chunk(self, origin):
+        """Photodiode: about CHUNK_S of samples (or one sample time, if longer)."""
+        per = max(2, int(round(self.sample_time * AI_RATE_HZ)))
+        k = max(1, int(round(CHUNK_S / self.sample_time)))
+        means = read_ai_means(self.pd["device"], self.pd["channel"], per, k)
+        end = time.time() - origin
+        return [end - (k - 1 - i) * self.sample_time for i in range(k)], means
+
     def _daq_chunk(self, origin, scale):
+        if self.pd is not None:
+            return self._ai_chunk(origin)
         xs, ys = [], []
         if hasattr(self.counter, "read_new_counts"):
             # SNSPD: its reader thread keeps every line with its arrival time,
@@ -359,7 +464,7 @@ class ScopePanel:
         return xs, ys
 
     def _daq_stop(self):
-        if self.counter is not None:
+        if self.pd is None and self.counter is not None:
             self.counter.stop()
 
     # -- results (on the Tk thread) ------------------------------------------
@@ -381,6 +486,9 @@ class ScopePanel:
     def _next_chunk(self):
         if self._closing:
             return
+        if self.running and self.pd is not None and self.blocked():
+            self.running = False  # e.g. a Santec sweep took the analog inputs
+            self.msg_var.set(f"Paused: {self.blocked()}")
         if not self.running:
             self._job_out = True
             self.worker.submit("scope stop", self._daq_stop, self._stopped)
@@ -400,17 +508,17 @@ class ScopePanel:
             self.worker.submit("scope stop", self._daq_stop, quiet=True)
             return
         xs, ys = result
-        if ys:
+        if ys and self.pd is None:
             first, self._zero_checked = not self._zero_checked, True
             if not (first and counters.warn_if_no_counts(self.plot_frame, ys, self.cfg, "scope run")):
                 counters.clear_no_counts_warning(ys)
         self.data_x.extend(xs)
         self.data_y.extend(ys)
         if ys:
-            text = format_rate(ys[-1], self.get_rate)
+            text = self._format(ys[-1])
             self.rate_lbl.configure(text=text)
             self.section.set_summary(text)
-            self.set_status(format_rate_short(ys[-1], self.get_rate), GREEN)
+            self.set_status(self._format(ys[-1], short=True), GREEN)
         self._update_plot()
         if len(self.data_x) > MAX_ALLOWED_SAMPLES:
             self.running = False
@@ -472,7 +580,12 @@ class ScopePanel:
             ds.attrs["qt3utils_version"] = qt3utils_version()
             ds.attrs["timestamp"] = self.timestamp.strftime("%Y-%m-%d %H:%M:%S")
             ds.attrs["original_name"] = stem
-            ds.attrs["signal_source"] = "counter" if counters.is_daq_counter(self.cfg) else "snspd"
+            if self.pd is not None:
+                ds.attrs["signal_source"] = "photodiode"
+                ds.attrs["detector"] = self.pd["name"]
+                ds.attrs["channel"] = self._source_text()
+            else:
+                ds.attrs["signal_source"] = "counter" if counters.is_daq_counter(self.cfg) else "snspd"
             ds = df.create_dataset("scan_settings/sample_time", data=self.sample_time)
             ds.attrs["units"] = "seconds"
             ds.attrs["description"] = "Time that the DAQ integrates counts over."
@@ -483,7 +596,8 @@ class ScopePanel:
             ds.attrs["units"] = "seconds"
             ds.attrs["description"] = "Timestamp of each sample relative to the start of the sampling."
             ds = df.create_dataset("data/intensity", data=self.data_y)
-            ds.attrs["units"] = "counts per second" if self.get_rate else "counts"
+            ds.attrs["units"] = ("volts" if self.pd is not None
+                                 else "counts per second" if self.get_rate else "counts")
             ds.attrs["description"] = "Intensity of samples."
             ds = df.create_dataset("data/total_measurement_time", data=self.total_measurement_time)
             ds.attrs["units"] = "seconds"
@@ -494,4 +608,4 @@ class ScopePanel:
         self._closing = True
         self.running = False
         if self.counter is not None:
-            self.worker.submit("scope stop", self._daq_stop, quiet=True)
+            self.counter_worker.submit("scope stop", self.counter.stop, quiet=True)
