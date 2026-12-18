@@ -25,6 +25,28 @@ REPEATING = {"scope read", "power read", "ping"}
 SLOW_S = 1.0
 
 
+# The parts of the setup a long job can claim (Hub.claim). Every short DAQ job
+# (a power reading, a piezo move, a flip mirror) runs on the one "daq" worker,
+# so those never overlap; a claim is for jobs that hold a part for a while
+# (scans, Santec sweeps) so the others wait or say who has it.
+ANALOG_IN = "analog in"   # the DAQ analog inputs (photodiodes)
+COUNTER = "counter"       # the photon counter (DAQ SPCM counter or SNSPD)
+PIEZOS = "piezos"         # the scan piezos
+
+
+class Claim:
+    """Held parts; release() once (more calls do nothing)."""
+
+    def __init__(self, hub, reason, parts):
+        self._hub = hub
+        self.reason = reason
+        self.parts = tuple(parts)
+
+    def release(self):
+        if self in self._hub._claims:
+            self._hub._claims.remove(self)
+
+
 def _short(value, limit=80):
     """A short text of a job's result for the verbose log."""
     try:
@@ -86,7 +108,7 @@ class Hub:
         self._closed = False
         self._listeners = []
         self._counting = []   # fn(what, go) run before photon counting starts
-        self._blockers = []   # fn() -> reason while something owns the counter and piezos
+        self._claims = []     # Claim: who holds the analog inputs, counter, piezos
         self._tk.after(self._poll_ms, self._poll)
 
     # ----- shared events between panels --------------------------------------
@@ -120,22 +142,33 @@ class Hub:
 
         step(0)
 
-    def add_blocker(self, fn):
-        """fn() returns a reason while it owns the counter and piezos, else ""."""
-        self._blockers.append(fn)
+    # ----- who holds the shared DAQ parts ------------------------------------
+    def claim(self, reason, *parts):
+        """Take parts of the setup (ANALOG_IN, COUNTER, PIEZOS) for a long job.
+        reason is what the others show, e.g. "An image scan is running.".
+        Returns a Claim to release() when done, or None if any part is held."""
+        if self.holder(*parts):
+            return None
+        c = Claim(self, reason, parts)
+        self._claims.append(c)
+        return c
+
+    def holder(self, *parts):
+        """The reason of the claim holding any of these parts, or ""."""
+        for c in self._claims:
+            if any(p in c.parts for p in parts):
+                return c.reason
+        return ""
 
     def blocked(self):
         """Why the counter and piezos are taken (e.g. "An image scan is
         running."), or "" when they are free."""
-        for fn in self._blockers:
-            try:
-                reason = fn()
-            except Exception:
-                logger.exception("blocker check failed")
-                continue
-            if reason:
-                return reason
-        return ""
+        return self.holder(COUNTER, PIEZOS)
+
+    def after_daq_jobs(self, fn):
+        """Run fn() on the Tk thread once every DAQ job queued so far is done
+        (e.g. a power reading already under way when a sweep claims the inputs)."""
+        self.worker("daq").submit("wait for DAQ", lambda: None, lambda ok, r: fn(), quiet=True)
 
     # ----- status messages (the panels' old message lines) -------------------
     def on_message(self, fn):

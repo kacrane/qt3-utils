@@ -208,13 +208,8 @@ class SweepRun:
     def run(self):
         s = self.s
         try:
-            from qt3utils.hardware.nidaq.busy_marker import (clear_santec_daq_busy,
-                                                                   mark_santec_daq_busy)
-        except Exception:  # pragma: no cover
-            mark_santec_daq_busy = clear_santec_daq_busy = lambda: None
-        mark_santec_daq_busy()
-        try:
-            time.sleep(0.3)  # a Power at objective burst already under way finishes
+            # The panel claimed the analog inputs (hub.claim) and waited for
+            # DAQ jobs already queued, so nothing else is reading them now.
             if self.detectors:
                 self.ai = AIStream(self.device, [d["channel"] for d in self.detectors], self.rate)
                 self.ai.start()
@@ -259,7 +254,6 @@ class SweepRun:
                     self.counter.stop()
                 except Exception as e:
                     logger.warning("SNSPD counter stop failed: %r", e)
-            clear_santec_daq_busy()
 
     # -- SNSPD -----------------------------------------------------------------
     def start_counter(self):

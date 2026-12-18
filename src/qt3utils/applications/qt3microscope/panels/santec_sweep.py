@@ -24,8 +24,8 @@ A simpler version of the standalone qt3santec app's Sweeps section
   SNSPD), "Exc: <detector>" (laser power) or "Col / Exc", their ratio. The plot toolbar's zoom and ⌂ replace qt3santec's min/max boxes.
 
 The sweep runs on the Santec panel's worker, so nothing else talks to the
-lasers meanwhile, and it marks the DAQ busy (qt3_daq_busy_marker), so the
-Power at objective readings pause. With the SNSPD recorded, the scope lets
+lasers meanwhile, and it claims the DAQ analog inputs (hub.claim), so the
+Power at objective readings pause and calibration reads wait. With the SNSPD recorded, the scope lets
 go of the counter and the scan tabs and piezos wait, as during an image scan.
 
 Profile (hardware: santec_sweep:): device, detectors [{name, channel,
@@ -97,6 +97,7 @@ class SantecSweepTab:
         self._live_artist = None
         self._last_full = 0.0
         self._using_counter = False
+        self._ai_claim = None  # the hub claim on the DAQ analog inputs while a sweep runs
         self._expected = 0.0
         self._progress = (0, 0.0)
         self._t_started = 0.0
@@ -560,15 +561,23 @@ class SantecSweepTab:
                 self.msg.set("With the SNSPD, each point needs at least 10 ms: lower the speed or the points.",
                              "warning")
                 return
+        if self.detectors:  # the sweep streams every photodiode (Col and Exc)
+            from qt3utils.applications.qt3microscope.hub import ANALOG_IN
+            self._ai_claim = self.hub.claim("A Santec sweep is running.", ANALOG_IN)
+            if self._ai_claim is None:
+                self.msg.set(f"The DAQ inputs are busy: {self.hub.holder(ANALOG_IN)}", "warning")
+                return
         units = {n: ("counts/s" if n == SNSPD else "V") for n in channels}
         self.sweep_settings = s
         self.sweep = Sweep((self.sweeps[-1].number + 1) if self.sweeps else 1, s, channels, units)
         if SNSPD in channels:
             if self.engine is None:
                 self.msg.set("The SNSPD needs the scan tabs (scope counter); not available.", "warning")
+                self._release_ai()
                 return
-            if not self.engine.acquire("Santec sweep", self._launch):
-                self.msg.set(f"The counter is busy: {self.engine.busy}.", "warning")
+            if not self.engine.acquire("A Santec sweep is running.", self._launch):
+                self.msg.set(f"The counter is busy: {self.hub.blocked() or self.engine.busy}", "warning")
+                self._release_ai()
                 return
             self._using_counter = True
             self.prog_text.configure(text="Waiting for the scope to let go of the counter...")
@@ -613,7 +622,14 @@ class SantecSweepTab:
         kind = "Step" if sweep.settings["mode"] == "step" else "Continuous"
         self.msg.set(f"{kind} sweep {sweep.settings['start']:g}–{sweep.settings['end']:g} nm started.")
         run = self.run
-        self.worker.submit("santec sweep", run.run, self._finished)
+        # A power reading already under way on the DAQ finishes first (the
+        # claim stops new ones), then the sweep opens the analog inputs.
+        self.hub.after_daq_jobs(lambda: self.worker.submit("santec sweep", run.run, self._finished))
+
+    def _release_ai(self):
+        if self._ai_claim is not None:
+            self._ai_claim.release()
+            self._ai_claim = None
 
     def _finished(self, ok, result):
         sweep = self.sweep
@@ -622,6 +638,7 @@ class SantecSweepTab:
         sweep.stopped = (not ok) or result == "stopped"
         santec = self.santec
         santec.sweeping = False
+        self._release_ai()
         power = getattr(self.hub, "power", None)
         if power is not None and hasattr(power, "sweep_done"):
             power.sweep_done()

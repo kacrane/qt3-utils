@@ -144,7 +144,7 @@ class ScanEngine:
         self.cfg = scan_cfg or {}
         self.counter_cfg = counter_cfg or {}
         self.controller = None
-        self.busy = ""
+        self._claim = None  # the hub claim on the counter and piezos while a scan runs
         self._scope_was_running = False
         self.n_scans = {}  # numbered separately per kind: image scans, line scans
         self.last_save_directory = None
@@ -156,7 +156,12 @@ class ScanEngine:
         self.image_norm = lambda: (None, None)
         self.goto = None  # {"x", "y", "z", "scan_id", "time"}
         hub.on_close(self.close)
-        hub.add_blocker(lambda: self.busy)  # the Stage and scope refuse while a scan runs
+
+    @property
+    def busy(self):
+        """What holds the counter and piezos through the engine, or "" (the
+        Stage and scope refuse while it is set: hub.blocked())."""
+        return self._claim.reason if self._claim is not None else ""
 
     def next_id(self, kind):
         self.n_scans[kind] = self.n_scans.get(kind, 0) + 1
@@ -177,9 +182,12 @@ class ScanEngine:
     # -- DAQ ownership ---------------------------------------------------------
     def acquire(self, reason, then):
         """Take the counter and piezos for a scan, then call then(). False if already busy."""
-        if self.busy:
+        from qt3utils.applications.qt3microscope.hub import COUNTER, PIEZOS
+        if self._claim is not None:
             return False
-        self.busy = reason
+        self._claim = self.hub.claim(reason, COUNTER, PIEZOS)
+        if self._claim is None:
+            return False
         if self.scope is not None:
             self.scope.release_counter(lambda was: self._acquired(was, then))
         else:
@@ -194,7 +202,9 @@ class ScanEngine:
         self.hub.before_counting(what, then)
 
     def release(self):
-        self.busy = ""
+        if self._claim is not None:
+            self._claim.release()
+            self._claim = None
         if self.stage is not None:
             self.stage.refresh_positions()
         if self.scope is not None and self._scope_was_running:

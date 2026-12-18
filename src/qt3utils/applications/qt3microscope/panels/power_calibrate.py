@@ -618,8 +618,13 @@ class CalibrateTab:
     # -- reading the photodiode --------------------------------------------------
     def _read(self, then):
         """Average READ_BURSTS bursts of this detector on the DAQ worker; then(volts, peak) or then(None, error)."""
+        from qt3utils.applications.qt3microscope.hub import ANALOG_IN
         from qt3utils.applications.qt3microscope.panels.power_cal import read_burst
         p = self.panel
+        holder = p.hub.holder(ANALOG_IN)
+        if holder:  # e.g. a Santec sweep is streaming the photodiodes
+            self.win.after(0, lambda: then(None, f"the DAQ inputs are busy ({holder.rstrip('.')})"))
+            return
         name = self.name()
         channels = [d["channel"] for d in p.detectors]
         idx = [d["name"] for d in p.detectors].index(name)

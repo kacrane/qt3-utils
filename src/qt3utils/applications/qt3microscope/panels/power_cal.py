@@ -888,15 +888,12 @@ class CalibratedPowerPanel:
     def _tick(self):
         if not self.running or self._closing:
             return
-        try:
-            from qt3utils.hardware.nidaq.busy_marker import santec_daq_busy
-            busy = santec_daq_busy()
-        except Exception:
-            busy = False
-        if busy:
+        from qt3utils.applications.qt3microscope.hub import ANALOG_IN
+        holder = self.hub.holder(ANALOG_IN)
+        if holder:
             fed = ", ".join(sorted(self._from_sweep))
             self.section.set_summary(f"{fed} from Santec sweep" if fed
-                                     else "paused: a Santec sweep has the DAQ")
+                                     else "paused: " + holder.rstrip(".").lower())
         elif not self._waiting:  # skip a tick rather than queue up reads
             self._waiting = True
             channels = [d["channel"] for d in self.detectors]

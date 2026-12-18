@@ -107,6 +107,14 @@ class HubEvents(unittest.TestCase):
         from qt3utils.applications.qt3microscope.hub import Hub
         self.hub = Hub(FakeTk())
 
+    def pump(self, seconds):
+        """Deliver worker results as the Tk loop would, for a while."""
+        import time
+        end = time.time() + seconds
+        while time.time() < end:
+            self.hub._poll()
+            time.sleep(0.02)
+
     def test_listeners_run_in_turn_then_go(self):
         log = []
         self.hub.on_counting(lambda what, go: (log.append(("mirrors", what)), go()))
@@ -133,13 +141,32 @@ class HubEvents(unittest.TestCase):
             self.hub.before_counting("scan", lambda: log.append("go"))
         self.assertEqual(log, ["go"])
 
-    def test_blocked(self):
-        busy = {"why": ""}
-        self.hub.add_blocker(lambda: busy["why"])
+    def test_claims(self):
+        from qt3utils.applications.qt3microscope.hub import ANALOG_IN, COUNTER, PIEZOS
         self.assertEqual(self.hub.blocked(), "")
-        busy["why"] = "An image scan is running."
+        scan = self.hub.claim("An image scan is running.", COUNTER, PIEZOS)
+        self.assertIsNotNone(scan)
         self.assertEqual(self.hub.blocked(), "An image scan is running.")
+        self.assertIsNone(self.hub.claim("Optimizing Z.", PIEZOS))  # held: refused
+        sweep = self.hub.claim("A Santec sweep is running.", ANALOG_IN)  # other part: fine
+        self.assertEqual(self.hub.holder(ANALOG_IN), "A Santec sweep is running.")
+        scan.release()
+        scan.release()  # a second release does nothing
+        self.assertEqual(self.hub.blocked(), "")
+        self.assertEqual(self.hub.holder(ANALOG_IN), "A Santec sweep is running.")
+        sweep.release()
+        self.assertEqual(self.hub.holder(ANALOG_IN, COUNTER, PIEZOS), "")
 
+    def test_after_daq_jobs_waits_for_queued_jobs(self):
+        import threading
+        gate, log = threading.Event(), []
+        self.hub.worker("daq").submit("slow read", lambda: (gate.wait(5), log.append("read")))
+        self.hub.after_daq_jobs(lambda: log.append("sweep"))
+        self.pump(0.2)
+        self.assertEqual(log, [])
+        gate.set()
+        self.pump(0.5)
+        self.assertEqual(log, ["read", "sweep"])
 
 if __name__ == "__main__":
     unittest.main()
