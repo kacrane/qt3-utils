@@ -95,8 +95,13 @@ class _ScopeMessages(StatusLine):
 
 
 class ScopePanel:
-    def __init__(self, section, hub, cfg, set_status=None, scale=1.0, photodiodes=None):
+    def __init__(self, section, hub, cfg, set_status=None, scale=1.0, photodiodes=None, chip=None):
         self.section = section
+        # The section title and status chip name the photodiode while one is
+        # the signal ("Scope — PDA50B2"), else the profile's labels.
+        self.chip = chip
+        self._counter_title = section.title_text
+        self._counter_chip = chip.label_text if chip is not None else None
         self.hub = hub
         # A DAQ counter shares the DAQ worker with the power panel and stage; the
         # SNSPD is its own device, so its slow reads get their own worker.
@@ -123,6 +128,7 @@ class ScopePanel:
         self._after_stop = None
         self._build(section.body)
         self._enable_buttons()
+        self._show_signal_names()
         hub.on_close(self.close)
 
     # -- GUI ---------------------------------------------------------------
@@ -193,8 +199,15 @@ class ScopePanel:
         self.pd = next((p for p in self.photodiodes if p["label"] == label), None)
         statefiles.update(STATE_FILE, {"signal": self.pd["name"] if self.pd else None}, what="scope signal")
         self.raw_check.configure(state="disabled" if self.pd else "normal")
+        self._show_signal_names()
         self.set_status("—", GRAY)
         self._init_axes()
+
+    def _show_signal_names(self):
+        pd = self.pd
+        self.section.set_title(f"Scope — {pd['name']}" if pd else self._counter_title)
+        if self.chip is not None:
+            self.chip.set_label(f"Scope - {pd['name']}" if pd else self._counter_chip)
 
     def _format(self, value, short=False):
         if self.pd is not None:

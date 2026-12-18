@@ -664,6 +664,14 @@ class MicroscopeWindow:
         self.window.after(STATE_SAVE_EVERY_MS, self._autosave)
 
     # ----- instruments -----------------------------------------------------
+    def _section_renamed(self, sec, old, new):
+        """A section's title changed (the scope's Signal): rename its window if popped out."""
+        if sec.popped:
+            try:
+                self.window.tk.call("wm", "title", sec._w, f"{new} — QT3 Microscope {self.setup}")
+            except tk.TclError:
+                pass
+
     def _chip_setter(self, key):
         chip = self.chips.get(key)
         return chip.set if chip else None
@@ -710,8 +718,10 @@ class MicroscopeWindow:
     # ----- drawer panel builders (see PANELS) --------------------------------
     def _build_scope(self, section, hw):
         from qt3utils.applications.qt3microscope.panels.scope import ScopePanel
+        section.on_title = lambda old, new: self._section_renamed(section, old, new)
         panel = ScopePanel(section, self.hub, hw["scope"], set_status=self._chip_setter("counts"),
-                           scale=self.scale, photodiodes=self._photodiodes(hw))
+                           scale=self.scale, photodiodes=self._photodiodes(hw),
+                           chip=self.chips.get("counts"))
         if self.saved.get("scope_height"):
             panel.set_plot_height(self.px(self.saved["scope_height"]))
         return panel

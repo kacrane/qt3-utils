@@ -34,7 +34,9 @@ class StatusChip(tk.Frame):
         self.dot = tk.Canvas(self, width=size, height=size, highlightthickness=0, bd=0, bg=self.cget("bg"))
         self.dot.pack(side="left", padx=(0, 2))
         self._size = size
-        tk.Label(self, text=label).pack(side="left")
+        self.label_text = label
+        self.label = tk.Label(self, text=label)
+        self.label.pack(side="left")
         self.value = tk.Label(self, text="—", font=("TkDefaultFont", 9, "bold"))
         self.value.pack(side="left", padx=(4, 0))
         self._draw(GRAY)
@@ -53,6 +55,10 @@ class StatusChip(tk.Frame):
         for w in (self, self.dot, *self.winfo_children()):
             w.configure(cursor="hand2")
             w.bind("<Button-1>", lambda e: fn(), add="+")
+
+    def set_label(self, label):
+        self.label_text = label
+        self.label.config(text=label)
 
     def set(self, value, color=GRAY, color2=None):
         """color2: a second color for the other half of the dot."""
@@ -82,6 +88,7 @@ class CollapsibleSection(tk.Frame):
         self.popped = False
         self.title_text = title
         self.back_text = back_text
+        self.on_title = None  # fn(old, new) when set_title changes it (main renames a popped-out window)
 
         self.header = tk.Frame(self, bg=HEADER_BG, cursor="hand2")
         self.header.pack(fill="x")
@@ -154,6 +161,13 @@ class CollapsibleSection(tk.Frame):
 
     def set_summary(self, text):
         self.summary.config(text=text)
+
+    def set_title(self, title):
+        """Rename the section (and its window, when popped out)."""
+        old, self.title_text = self.title_text, title
+        self.title.config(text=title)
+        if self.on_title is not None and old != title:
+            self.on_title(old, title)
 
     def flash(self, times=3, on_ms=220, off_ms=160):
         """Blink the header a few times to draw the eye to this section."""
