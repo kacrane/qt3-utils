@@ -404,7 +404,7 @@ class MicroscopeWindow:
 
     # ----- status chips: click to go to the instrument ----------------------
     # Chip key -> drawer/bottom section key, where the two differ.
-    CHIP_SECTIONS = {"counts": "scope", "piezo": "stage"}
+    CHIP_SECTIONS = {"counts": "scope", "piezo": "stage", "snspd_temp": "scope"}
     CHIP_TABS = {"camera": "Camera"}
 
     def go_to(self, chip_key):
@@ -762,10 +762,40 @@ class MicroscopeWindow:
         self._attach_santec_sweep_tab(hw)
         self._attach_camera_tab(hw)
         self._attach_auto_mirrors()
+        self._attach_snspd_temperature(hw)
         for key, chip in self.chips.items():
             chip.on_click(lambda k=key: self.go_to(k))
         if getattr(self.hub, "joystick", None) is not None:
             self.hub.joystick.launch()  # micrometers by default, or the last owner within 2 h
+
+    # ----- SNSPD temperature chip (TQLM, 2026-12-18) -------------------------
+    def _attach_snspd_temperature(self, hw):
+        """Read the SNSPD temperature now and then; the chip shows only above
+        2.5 K (yellow) or 5 K (red), and blinks when SNSPD data starts then.
+        Never blocks a measurement."""
+        cfg = hw.get("snspd_temperature")
+        if not cfg:
+            return
+        try:
+            from qt3utils.applications.qt3microscope.snspd_temp import SnspdTemperature
+            self.snspd_temp = SnspdTemperature(self.window, self.hub, cfg, self.chips.get("snspd_temp"))
+        except Exception:
+            logger.exception("SNSPD temperature chip failed to start")
+            return
+        for owner, what in ((getattr(self, "scope_panel", None), "The scope"),
+                            (getattr(self, "scan_engine", None), "SNSPD data")):
+            if owner is None:
+                continue
+            inner = owner.before_counting
+
+            def wrapped(go, inner=inner, owner=owner, what=what):
+                if owner is getattr(self, "scan_engine", None):
+                    what = getattr(owner, "busy", "") or what  # e.g. "An image scan is running."
+                    what = what.replace(" is running.", "").replace(" is ending.", "").rstrip(".")
+                self.snspd_temp.counting(what)
+                inner(go)
+
+            owner.before_counting = wrapped
 
     # ----- automatic flip mirrors (File > Preferences) ----------------------
     COUNTER_TABS = ("Image scan", "XYZ Optimization", "Line scan")
