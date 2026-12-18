@@ -73,6 +73,7 @@ def make_positioner(spec):
 class StagePanel:
     def __init__(self, section, hub, cfg, set_status=None, setup="default"):
         self.section = section
+        self.hub = hub
         self.jc = getattr(hub, "joystick", None)
         self.js_cfg = dict(cfg.get("joystick") or {})
         self.worker = hub.worker("daq")
@@ -86,9 +87,6 @@ class StagePanel:
         self._busy = [False] * len(self.axes)
         self._pending = [0.0] * len(self.axes)
         self._closing = False
-        # Set by the window: returns a reason (str) while another tool (a scan)
-        # owns the piezos, or "" when the stage is free to move.
-        self.blocked = lambda: ""
         self.state_file = f"qt3microscope_piezos_{setup}.json"
         self.last_positions, self.last_time = load_last_positions(self.state_file, len(self.axes))
         self._saved = None
@@ -182,6 +180,10 @@ class StagePanel:
         else:
             self.last_var.set(f"{self._fmt(self.last_positions)} ({self._when(self.last_time)})")
             self.last_btn.configure(state="normal")
+
+    def blocked(self):
+        """A reason (str) while another tool (a scan) owns the piezos, or ""."""
+        return self.hub.blocked()
 
     def _launch_move(self):
         """Last position if it was saved within statefiles.RESTORE_WITHIN_S, else 0, 0, 0."""

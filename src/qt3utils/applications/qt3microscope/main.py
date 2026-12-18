@@ -109,6 +109,7 @@ class MicroscopeWindow:
         self.config_locked = config_locked
         self.setup = profile.get("setup", "?")
         self.sections = {}
+        self.panels = {}        # drawer section key -> its panel (see PANELS)
         self.chips = {}
         self.popped = {}        # drawer section key -> placeholder left in the drawer
         # Pixel sizes below are written for a 96 dpi screen; scale them to this one.
@@ -291,19 +292,19 @@ class MicroscopeWindow:
         self.sections["log"] = log
         try:
             from qt3utils.applications.qt3microscope.panels.log import LogPanel
-            self.log_panel = LogPanel(log, scale=self.scale)
+            self.log_panel = self.panels["log"] = LogPanel(log, scale=self.scale)
         except Exception as e:
             logger.exception("log panel failed to start")
             ttk.Label(log.body, text=f"Could not start the log: {e}", foreground=C.red).pack(anchor="w")
         return outer
 
     def _grip_press(self, event):
-        panel = getattr(self, "scope_panel", None)
+        panel = self.panels.get("scope")
         self._grip_start = (event.y_root, panel.plot_height() if panel else None)
 
     def _grip_drag(self, event):
         y0, h0 = getattr(self, "_grip_start", (None, None))
-        panel = getattr(self, "scope_panel", None)
+        panel = self.panels.get("scope")
         if h0 is None or panel is None or "scope" in self.popped:
             return
         if not self.sections["scope"].is_open:
@@ -551,7 +552,7 @@ class MicroscopeWindow:
         if key == "scope":
             sec.pack(side="left", fill="both", expand=True, anchor="s")
             self.scope_grip.pack(side="top", fill="x", before=self.scope_frame)
-            panel = getattr(self, "scope_panel", None)
+            panel = self.panels.get("scope")
             if panel is not None:
                 panel.set_plot_height(panel.plot_height())  # its main-window height, not the popped size
         self._repack_drawer()
@@ -559,7 +560,7 @@ class MicroscopeWindow:
         self.window.after(20, self._place_sash)
 
     def _panel_moved(self, key):
-        panel = getattr(self, f"{key}_panel", None)
+        panel = self.panels.get(key)
         if hasattr(panel, "rebind_keys"):
             panel.rebind_keys()
 
@@ -580,7 +581,7 @@ class MicroscopeWindow:
             except tk.TclError:
                 pass
         preset = fresh.get("preset")
-        fp = getattr(self, "flippers_panel", None)
+        fp = self.panels.get("flippers")
         if preset and fp is not None:
             logger.info("fresh start: flip mirrors to %r", preset)
             fp.apply_preset_on_connect(preset)
@@ -636,7 +637,7 @@ class MicroscopeWindow:
         for k in self.popped:  # back in the drawer it opens as it was before popping out
             state["open"][k] = True
         state["shown"] = {k: v.get() for k, v in self.section_shown.items()}
-        panel = getattr(self, "scope_panel", None)
+        panel = self.panels.get("scope")
         if panel is not None and panel.plot_height():
             state["scope_height"] = round(panel.plot_height() / self.scale)  # in 96 dpi pixels
         elif self.saved.get("scope_height"):
@@ -671,82 +672,31 @@ class MicroscopeWindow:
         for child in self.sections[key].body.winfo_children():
             child.destroy()
 
+    # Drawer panels: (drawer section, the profile's hardware entry it needs,
+    # builder). Scope first: it makes a matplotlib canvas before the laser
+    # panel starts loading qick (and IPython) on another thread. Each builder
+    # gets the section and the profile's hardware: dict and returns the panel.
+    PANELS = (("scope", "scope", "_build_scope"),
+              ("laser", "qickdawg", "_build_laser"),
+              ("santec", "santec", "_build_santec"),
+              ("superk", "superk", "_build_superk"),
+              ("power", "power", "_build_power"),
+              ("stage", "stage", "_build_stage"),
+              ("flippers", "flippers", "_build_flippers"))
+
     def _attach_panels(self):
         """Put a working panel in each drawer section the profile has hardware for."""
         hw = self.profile.get("hardware", {}) or {}
-        # Scope first: it makes a matplotlib canvas before the laser panel starts
-        # loading qick (and IPython) on another thread.
-        if "scope" in self.sections and "scope" in hw:
+        for key, hw_key, builder in self.PANELS:
+            if key not in self.sections or hw_key not in hw:
+                continue
             try:
-                from qt3utils.applications.qt3microscope.panels.scope import ScopePanel
-                self._clear_note("scope")
-                self.scope_panel = ScopePanel(self.sections["scope"], self.hub, hw["scope"],
-                                              set_status=self._chip_setter("counts"), scale=self.scale)
-                if self.saved.get("scope_height"):
-                    self.scope_panel.set_plot_height(self.px(self.saved["scope_height"]))
+                self._clear_note(key)
+                self.panels[key] = getattr(self, builder)(self.sections[key], hw)
             except Exception as e:
-                self._panel_failed("scope", e)
-        if "laser" in self.sections and "qickdawg" in hw:
-            try:
-                from qt3utils.applications.qt3microscope.panels.laser import LaserPanel
-                from qt3utils.hardware.qickdawg.client import QickDawgClient
-                q = hw["qickdawg"]
-                client = QickDawgClient(host=q.get("host", "192.168.2.99"), port=q.get("port", 8888),
-                                        server_name=q.get("server_name", "myqick"),
-                                        timeout_s=q.get("timeout_s", 10),
-                                        laser_settings=hw.get("laser"))
-                self._clear_note("laser")
-                self.laser_panel = LaserPanel(self.sections["laser"], self.hub, client,
-                                              health_check_s=q.get("health_check_s", 30),
-                                              set_status=self._chip_setter("laser"))
-            except Exception as e:
-                self._panel_failed("laser", e)
-        if "santec" in self.sections and "santec" in hw:
-            try:
-                from qt3utils.applications.qt3microscope.panels.santec import SantecPanel
-                self._clear_note("santec")
-                self.santec_panel = SantecPanel(self.sections["santec"], self.hub, hw["santec"],
-                                                set_status=self._chip_setter("santec"))
-            except Exception as e:
-                self._panel_failed("santec", e)
-        if "superk" in self.sections and "superk" in hw:
-            try:
-                from qt3utils.applications.qt3microscope.panels.superk import SuperKPanel
-                self._clear_note("superk")
-                self.superk_panel = SuperKPanel(self.sections["superk"], self.hub, hw["superk"],
-                                                set_status=self._chip_setter("superk"), setup=self.setup)
-            except Exception as e:
-                self._panel_failed("superk", e)
-        if "power" in self.sections and "power" in hw:
-            try:
-                # Both setups use qt3power's calibrations (model: qt3power). The
-                # older fixed-polynomial panel (panels/power.py) was removed 2026-12-18.
-                if hw["power"].get("model", "qt3power") != "qt3power":
-                    raise RuntimeError(f"unknown power model {hw['power'].get('model')!r}; "
-                                       "use model: qt3power")
-                from qt3utils.applications.qt3microscope.panels.power_cal import (
-                    CalibratedPowerPanel as PowerPanel)
-                self._clear_note("power")
-                self.power_panel = PowerPanel(self.sections["power"], self.hub, hw["power"],
-                                              set_status=self._chip_setter("power"),
-                                              on_layout=self._place_sash)
-            except Exception as e:
-                self._panel_failed("power", e)
-
-        for key, module, cls, chip in (("stage", "stage", "StagePanel", "piezo"),
-                                       ("flippers", "flippers", "FlippersPanel", "flippers")):
-            if key in self.sections and key in hw:
-                try:
-                    mod = __import__(f"qt3utils.applications.qt3microscope.panels.{module}", fromlist=[cls])
-                    self._clear_note(key)
-                    extra = {"setup": self.setup} if key == "stage" else {}
-                    panel = getattr(mod, cls)(self.sections[key], self.hub, hw[key],
-                                              set_status=self._chip_setter(chip), **extra)
-                    setattr(self, f"{key}_panel", panel)
-                except Exception as e:
-                    self._panel_failed(key, e)
+                self._panel_failed(key, e)
         if getattr(self, "xy_box", None) is not None:
-            self.xy_box.piezo_panel = getattr(self, "stage_panel", None)  # for the joystick chip
+            self.xy_box.piezo_panel = self.panels.get("stage")  # for the joystick chip
         self._attach_scan_tabs(hw)
         self._attach_santec_sweep_tab(hw)
         self._attach_camera_tab(hw)
@@ -756,6 +706,53 @@ class MicroscopeWindow:
             chip.on_click(lambda k=key: self.go_to(k))
         if getattr(self.hub, "joystick", None) is not None:
             self.hub.joystick.launch()  # micrometers by default, or the last owner within 2 h
+
+    # ----- drawer panel builders (see PANELS) --------------------------------
+    def _build_scope(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.scope import ScopePanel
+        panel = ScopePanel(section, self.hub, hw["scope"], set_status=self._chip_setter("counts"),
+                           scale=self.scale)
+        if self.saved.get("scope_height"):
+            panel.set_plot_height(self.px(self.saved["scope_height"]))
+        return panel
+
+    def _build_laser(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.laser import LaserPanel
+        from qt3utils.hardware.qickdawg.client import QickDawgClient
+        q = hw["qickdawg"]
+        client = QickDawgClient(host=q.get("host", "192.168.2.99"), port=q.get("port", 8888),
+                                server_name=q.get("server_name", "myqick"),
+                                timeout_s=q.get("timeout_s", 10),
+                                laser_settings=hw.get("laser"))
+        return LaserPanel(section, self.hub, client, health_check_s=q.get("health_check_s", 30),
+                          set_status=self._chip_setter("laser"))
+
+    def _build_santec(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.santec import SantecPanel
+        return SantecPanel(section, self.hub, hw["santec"], set_status=self._chip_setter("santec"))
+
+    def _build_superk(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.superk import SuperKPanel
+        return SuperKPanel(section, self.hub, hw["superk"], set_status=self._chip_setter("superk"),
+                           setup=self.setup)
+
+    def _build_power(self, section, hw):
+        # Both setups use qt3power's calibrations (model: qt3power). The older
+        # fixed-polynomial panel (panels/power.py) was removed 2026-12-18.
+        if hw["power"].get("model", "qt3power") != "qt3power":
+            raise RuntimeError(f"unknown power model {hw['power'].get('model')!r}; use model: qt3power")
+        from qt3utils.applications.qt3microscope.panels.power_cal import CalibratedPowerPanel
+        return CalibratedPowerPanel(section, self.hub, hw["power"], set_status=self._chip_setter("power"),
+                                    on_layout=self._place_sash)
+
+    def _build_stage(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.stage import StagePanel
+        return StagePanel(section, self.hub, hw["stage"], set_status=self._chip_setter("piezo"),
+                          setup=self.setup)
+
+    def _build_flippers(self, section, hw):
+        from qt3utils.applications.qt3microscope.panels.flippers import FlippersPanel
+        return FlippersPanel(section, self.hub, hw["flippers"], set_status=self._chip_setter("flippers"))
 
     # ----- SNSPD temperature chip (TQLM, 2026-12-18) -------------------------
     def _attach_snspd_temperature(self, hw):
@@ -771,20 +768,11 @@ class MicroscopeWindow:
         except Exception:
             logger.exception("SNSPD temperature chip failed to start")
             return
-        for owner, what in ((getattr(self, "scope_panel", None), "The scope"),
-                            (getattr(self, "scan_engine", None), "SNSPD data")):
-            if owner is None:
-                continue
-            inner = owner.before_counting
 
-            def wrapped(go, inner=inner, owner=owner, what=what):
-                if owner is getattr(self, "scan_engine", None):
-                    what = getattr(owner, "busy", "") or what  # e.g. "An image scan is running."
-                    what = what.replace(" is running.", "").replace(" is ending.", "").rstrip(".")
-                self.snspd_temp.counting(what)
-                inner(go)
-
-            owner.before_counting = wrapped
+        def note_counting(what, go):
+            self.snspd_temp.counting(what)
+            go()
+        self.hub.on_counting(note_counting)
 
     # ----- automatic flip mirrors (File > Preferences) ----------------------
     COUNTER_TABS = ("Image scan", "XYZ Optimization", "Line scan")
@@ -794,19 +782,14 @@ class MicroscopeWindow:
         starting -> mirrors to the photon counter. Only when switched on in
         File > Preferences, and only the mirrors the profile lists under
         flippers: auto:, so the excitation choice is kept."""
-        fp = getattr(self, "flippers_panel", None)
+        fp = self.panels.get("flippers")
         self._auto_ready = False
         if fp is None or not fp.auto_targets:
             return
-        fp.auto_enabled = lambda: bool(self.prefs.get("auto_mirrors", False))
-        fp._show_levels()  # the white light chip's color depends on it
         detector = (self.profile.get("hardware", {}).get("scope") or {}).get("detector") or "SPCM"
-        fp.AUTO_LABELS = {"camera": "Auto: Camera", "counter": f"Auto: {detector}"}
-        to_counter = lambda go: fp.auto_switch("counter", go)  # noqa: E731
-        if getattr(self, "scope_panel", None) is not None:
-            self.scope_panel.before_counting = to_counter
-        if getattr(self, "scan_engine", None) is not None:
-            self.scan_engine.before_counting = to_counter
+        fp.configure_auto(lambda: self.prefs.get("auto_mirrors", False), detector)
+        # The scope, a scan or a sweep about to count: mirrors to the photon counter first.
+        self.hub.on_counting(lambda what, go: fp.auto_switch("counter", go))
         self.tabs.bind("<<NotebookTabChanged>>", lambda e: self._auto_for_tab(), add="+")
         # Not at launch: the mirrors come back as they were left.
         self.window.after(1500, lambda: setattr(self, "_auto_ready", True))
@@ -819,7 +802,7 @@ class MicroscopeWindow:
         return next((n for n, p in self.tab_pages.items() if str(p) == current), None)
 
     def _auto_for_tab(self):
-        fp = getattr(self, "flippers_panel", None)
+        fp = self.panels.get("flippers")
         if fp is None or not getattr(self, "_auto_ready", False) or not self.prefs.get("auto_mirrors"):
             return
         name = self._current_tab_name()
@@ -833,7 +816,7 @@ class MicroscopeWindow:
             fp.auto_switch("counter")
 
     def _auto_mirrors_text(self):
-        fp = getattr(self, "flippers_panel", None)
+        fp = self.panels.get("flippers")
         if fp is None or not fp.auto_targets:
             return None
         names = list(fp.cfg.flipper_names)
@@ -854,7 +837,7 @@ class MicroscopeWindow:
             for child in page.winfo_children():
                 child.destroy()
             self.camera_tab = CameraTab(page, hw["camera"], setup=self.setup,
-                                        stage=getattr(self, "stage_panel", None),
+                                        stage=self.panels.get("stage"),
                                         set_status=self._chip_setter("camera"),
                                         scale=self.scale, hub=self.hub)
         except Exception as e:
@@ -879,12 +862,12 @@ class MicroscopeWindow:
         wanted = [n for n in ("Image scan", line_name) if n in self.tab_pages]
         if not wanted or "scan" not in hw:
             return
-        stage = getattr(self, "stage_panel", None)
+        stage = self.panels.get("stage")
         try:
             if stage is None or len(stage.axes) < 3:
                 raise RuntimeError("the scan tabs need the Stage (piezos) section with X, Y and Z axes")
             from qt3utils.applications.qt3microscope.panels.scan import ImageScanTab, LineScanTab, ScanEngine
-            self.scan_engine = ScanEngine(self.hub, stage, getattr(self, "scope_panel", None),
+            self.scan_engine = ScanEngine(self.hub, stage, self.panels.get("scope"),
                                           hw["scan"], hw.get("scope"))
         except Exception as e:
             logger.exception("scan tabs failed to start")
@@ -913,7 +896,7 @@ class MicroscopeWindow:
         if name not in self.tab_pages or "santec_sweep" not in hw:
             return
         try:
-            santec = getattr(self, "santec_panel", None)
+            santec = self.panels.get("santec")
             if santec is None:
                 raise RuntimeError("the Santec sweep tab needs the Santec drawer section")
             from qt3utils.applications.qt3microscope.panels.santec_sweep import SantecSweepTab
@@ -976,9 +959,9 @@ class MicroscopeWindow:
             set_verbose_logging(prefs.get("verbose_log", False))
             if not prefs.get("verbose_log", False):
                 logger.info("Verbose logging is off.")
-        fp = getattr(self, "flippers_panel", None)
+        fp = self.panels.get("flippers")
         if fp is not None:
-            fp._show_levels()  # white light chip: amber only with automatic mirrors off
+            fp.preferences_changed()  # white light chip: amber only with automatic mirrors off
         if restart:
             self.restart()
         else:

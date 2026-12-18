@@ -122,7 +122,7 @@ class CalibrationFilesDialog:
         self.tree.delete(*self.tree.get_children())
         self.files = {}
         in_use = self.panel.cal_paths.get(self.name)
-        for info in self.panel._library():
+        for info in self.panel.library():
             if self.name not in info.optics:
                 continue
             gains = info.gains.get(self.name) or []
@@ -161,8 +161,8 @@ class CalibrationFilesDialog:
             return
         logger.info("%s %s as outdated", "flagged" if outdated else "cleared", info.path)
         self.tab._msg.set(f"{info.path.name} {'flagged outdated' if outdated else 'no longer flagged'}")
-        self.panel._load_newest()
-        self.panel._refresh_status()
+        self.panel.load_newest()
+        self.panel.refresh_status()
         if not self.tab.dirty:
             self.tab._start_points()  # follow the calibration now in use
         self.fill()
@@ -461,7 +461,7 @@ class CalibrateTab:
             return
         r["wl_entry"].delete(0, "end")
         r["wl_entry"].insert(0, text)
-        self.panel._typed_wavelength(r)
+        self.panel.typed_wavelength(r)
         self.refresh()
 
     # -- periodic --------------------------------------------------------------
@@ -565,7 +565,7 @@ class CalibrateTab:
         frm = getattr(self, "_sweep_frame", None)
         if frm is None:
             return
-        want = self._sweep is not None or self.panel._superk_follows(self.name())
+        want = self._sweep is not None or self.panel.superk_follows(self.name())
         if want and not frm.winfo_ismapped() and frm.winfo_manager() == "":
             frm.pack(fill="x", padx=10, pady=4, after=self._dark_frame)
         elif not want and frm.winfo_manager() != "":
@@ -769,7 +769,7 @@ class CalibrateTab:
         or the SuperK (its shutter) when the detector follows a connected SuperK."""
         name = self.name()
         sk = self.panel.superk
-        if sk is not None and sk.connected and self.panel._superk_follows(name):
+        if sk is not None and sk.connected and self.panel.superk_follows(name):
             return _SuperKSwitch(sk, self.win)
         want = next((d.get("dark_laser") for d in self.panel.detectors if d["name"] == name), None)
         laser = getattr(self.panel.hub, "laser", None)
@@ -1021,7 +1021,7 @@ class CalibrateTab:
         why = None
         if not running:
             sk = self.panel.superk
-            if not self.panel._superk_follows(self.name()):
+            if not self.panel.superk_follows(self.name()):
                 why = f"The sweep needs a detector that sees the SuperK ({self.name()} sees "
                 why += f"{self.panel.laser_of(self.name()) or 'another laser'} now)."
             elif not sk.connected:
@@ -1288,8 +1288,8 @@ class CalibrateTab:
         logger.info("saved calibration %s (%d points)", path, len(self.points.points))
         self.dirty = False
         self.base_path = path
-        self.panel._load_newest()
-        self.panel._refresh_status()
+        self.panel.load_newest()
+        self.panel.refresh_status()
         self.lbl_last.config(text=f"saved {path.name}")
         self._msg.set(f"Saved {len(self.points.points)} points to {path}")
         self.refresh()

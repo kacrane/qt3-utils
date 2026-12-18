@@ -218,7 +218,7 @@ class SantecPanel:
             w.configure(state="normal" if ready else "disabled")
         self.out_btn.configure(state="normal" if ready else "disabled")
         # Connection controls show by themselves while not connected.
-        if not on and not self._busy and not self.section._settings_shown:
+        if not on and not self._busy and not self.section.settings_shown:
             self._auto_gear = True
             self.section.show_settings(True)
         elif on and self._auto_gear:

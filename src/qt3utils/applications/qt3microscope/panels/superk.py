@@ -539,7 +539,7 @@ class SuperKPanel:
         self.off_btn.configure(state="normal" if (ready and st.emission_on) else "disabled")
 
         # Connection controls (behind the ⚙; shown by themselves while not connected).
-        if not link.connected and not self.section._settings_shown:
+        if not link.connected and not self.section.settings_shown:
             self._auto_gear = True
             was_open = self.section.is_open
             self.section.show_settings(True)

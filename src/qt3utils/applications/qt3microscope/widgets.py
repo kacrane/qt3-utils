@@ -196,6 +196,16 @@ class CollapsibleSection(tk.Frame):
             ToolTip(self.gear_btn, f"Show or hide the {self.title_text} settings")
         return self._settings
 
+    @property
+    def settings_shown(self):
+        """True while the ⚙ settings frame is showing."""
+        return self._settings_shown
+
+    @property
+    def settings_frame(self):
+        """The settings frame, or None if settings() was never called."""
+        return self._settings
+
     def toggle_settings(self):
         self.show_settings(not self._settings_shown)
 

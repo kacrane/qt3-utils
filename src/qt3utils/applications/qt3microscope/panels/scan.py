@@ -317,14 +317,8 @@ class ScanEngine:
         self.image_scans = lambda: []
         self.image_norm = lambda: (None, None)
         self.goto = None  # {"x", "y", "z", "scan_id", "time"}
-        # Called with the scan's start function: lets the window move the flip
-        # mirrors to the photon counter first (File > Preferences).
-        self.before_counting = lambda go: go()
         hub.on_close(self.close)
-        if stage is not None:
-            stage.blocked = lambda: self.busy
-        if scope is not None:
-            scope.blocked = lambda: self.busy
+        hub.add_blocker(lambda: self.busy)  # the Stage and scope refuse while a scan runs
 
     def next_id(self, kind):
         self.n_scans[kind] = self.n_scans.get(kind, 0) + 1
@@ -356,7 +350,10 @@ class ScanEngine:
 
     def _acquired(self, scope_was_running, then):
         self._scope_was_running = scope_was_running
-        self.before_counting(then)
+        # Lets the flip mirrors move to the photon counter first (File >
+        # Preferences) and the SNSPD temperature chip note it (hub.on_counting).
+        what = self.busy.replace(" is running.", "").replace(" is ending.", "").rstrip(".") or "SNSPD data"
+        self.hub.before_counting(what, then)
 
     def release(self):
         self.busy = ""

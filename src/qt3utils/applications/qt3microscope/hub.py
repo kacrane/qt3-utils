@@ -85,7 +85,57 @@ class Hub:
         self._closers = []
         self._closed = False
         self._listeners = []
+        self._counting = []   # fn(what, go) run before photon counting starts
+        self._blockers = []   # fn() -> reason while something owns the counter and piezos
         self._tk.after(self._poll_ms, self._poll)
+
+    # ----- shared events between panels --------------------------------------
+    def on_counting(self, fn):
+        """Sign fn(what, go) up to run just before photon counting starts (the
+        scope, a scan, a Santec sweep). what names who is counting ("The
+        scope", "An image scan", ...). fn must call go() once when it is ready,
+        e.g. after the flip mirrors have moved; the next one then runs. The
+        order panels sign up in does not matter."""
+        self._counting.append(fn)
+
+    def before_counting(self, what, go):
+        """Run every on_counting function in turn, then go()."""
+        listeners = list(self._counting)
+
+        def step(i):
+            if i >= len(listeners):
+                go()
+                return
+            done = [False]
+
+            def next_once():
+                if not done[0]:
+                    done[0] = True
+                    step(i + 1)
+            try:
+                listeners[i](what, next_once)
+            except Exception:
+                logger.exception("before-counting step failed")
+                next_once()  # a broken listener never stops a measurement
+
+        step(0)
+
+    def add_blocker(self, fn):
+        """fn() returns a reason while it owns the counter and piezos, else ""."""
+        self._blockers.append(fn)
+
+    def blocked(self):
+        """Why the counter and piezos are taken (e.g. "An image scan is
+        running."), or "" when they are free."""
+        for fn in self._blockers:
+            try:
+                reason = fn()
+            except Exception:
+                logger.exception("blocker check failed")
+                continue
+            if reason:
+                return reason
+        return ""
 
     # ----- status messages (the panels' old message lines) -------------------
     def on_message(self, fn):

@@ -97,7 +97,7 @@ class FlippersPanel:
             logger.warning("flippers white_light: unknown mirror %r", wl.get("mirror"))
         # Automatic switching (File > Preferences): mirror index -> level for
         # "camera" and "counter", from the profile's flippers: auto: section.
-        self.auto_enabled = lambda: False  # set by the window from the preferences
+        self._auto_on = lambda: False  # the window's preference (configure_auto)
         self.auto_targets = {}
         names = list(self.cfg.flipper_names)
         for mode, targets in ((cfg.get("auto") or {}).items()):
@@ -205,7 +205,7 @@ class FlippersPanel:
     def _show_retry(self, show):
         if show and not self.retry_row.winfo_ismapped():
             kids = self.section.body.pack_slaves()
-            after_gear = [w for w in kids if w is not self.section._settings]
+            after_gear = [w for w in kids if w is not self.section.settings_frame]
             self.retry_row.pack(fill="x", pady=(0, 4), before=after_gear[0] if after_gear else None)
         elif not show:
             self.retry_row.pack_forget()
@@ -350,6 +350,21 @@ class FlippersPanel:
         self._run(label, lambda: getattr(ctrl, method)(*args))
 
     AUTO_LABELS = {"camera": "Auto: camera", "counter": "Auto: counter"}
+
+    def configure_auto(self, enabled, counter_label="counter"):
+        """Called by the window: enabled() says whether automatic mirrors are
+        on (File > Preferences); counter_label names the photon counter in the
+        mirror log ("Auto: SPCM", "Auto: SNSPD")."""
+        self._auto_on = enabled
+        self.AUTO_LABELS = {"camera": "Auto: Camera", "counter": f"Auto: {counter_label}"}
+        self._show_levels()  # the white light chip's color depends on it
+
+    def preferences_changed(self):
+        """File > Preferences saved: the white light chip's color depends on automatic mirrors."""
+        self._show_levels()
+
+    def auto_enabled(self):
+        return bool(self._auto_on())
 
     def auto_switch(self, mode, then=None, label=None):
         """Put the mirrors in the "camera" or "counter" position if automatic

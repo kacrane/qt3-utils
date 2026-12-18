@@ -169,8 +169,8 @@ class CalibratedPowerPanel:
         for r in self.rows:
             if r["key"] in self.laser_cfg:
                 self._apply_laser_wavelength(r)
-        self._load_newest()
-        self._refresh_status()
+        self.load_newest()
+        self.refresh_status()
         if self.superk is not None:
             self._apply_superk()
         hub.on_close(self.close)
@@ -235,15 +235,15 @@ class CalibratedPowerPanel:
         t_path = self.path_model.transmission(name, wl, linewidth_nm=lw)
         return self.cals[name].voltage_to_mw(volts, wl, t_path, lw)
 
-    def _library(self):
+    def library(self):
         cal = self.cal
         folders = [cal.CALIBRATIONS_DIR, cal.DEFAULT_CALIBRATION_PATH.parent]
         return cal.scan_calibration_files(folders)
 
-    def _load_newest(self):
+    def load_newest(self):
         """Newest saved calibration for the installed optics and gain, per detector (as qt3power)."""
         cal = self.cal
-        library = self._library()
+        library = self.library()
         for name in self.cals:
             info = cal.newest_calibration_file(library, name, self.path_model.installed, self.gains.get(name))
             if info is None:
@@ -258,8 +258,8 @@ class CalibratedPowerPanel:
                 self._say(f"Could not load {info.path.name}: {e}. Using the Thorlabs curve.", problem=True)
         self._wire()
 
-    def _refresh_status(self):
-        library = self._library()
+    def refresh_status(self):
+        library = self.library()
         for r in self.rows:
             name = r["key"]
             status, text = self.cal.calibration_status(self.cals[name], self.cal_paths[name], False,
@@ -438,9 +438,9 @@ class CalibratedPowerPanel:
             for w in (volts, big_v):
                 w.bind("<Double-Button-1>", lambda _e, r=r: self.toggle_size(r, "v"))
             for w in (wl_entry,):
-                w.bind("<Return>", lambda _e, r=r: self._typed_wavelength(r))
-                w.bind("<KP_Enter>", lambda _e, r=r: self._typed_wavelength(r))
-                w.bind("<FocusOut>", lambda _e, r=r: self._typed_wavelength(r))
+                w.bind("<Return>", lambda _e, r=r: self.typed_wavelength(r))
+                w.bind("<KP_Enter>", lambda _e, r=r: self.typed_wavelength(r))
+                w.bind("<FocusOut>", lambda _e, r=r: self.typed_wavelength(r))
             gain.bind("<<ComboboxSelected>>", lambda _e, r=r: self._gain_changed(r))
             for w in (mw, volts):
                 ToolTip(w, lambda n=name: self.conversion_text(n) + "\n\nDouble-click to enlarge.")
@@ -534,7 +534,7 @@ class CalibratedPowerPanel:
                 self._say(f"Could not flag {p.name}: {e}", problem=True)
                 continue
             self._say(f"{n}: {p.name} flagged outdated" + (f" ({note.strip()})" if note.strip() else ""))
-        self._refresh_status()
+        self.refresh_status()
 
     def _toggle_running(self):
         if self.running:
@@ -584,7 +584,7 @@ class CalibratedPowerPanel:
         except OSError:
             pass
 
-    def _typed_wavelength(self, r):
+    def typed_wavelength(self, r):
         if str(r["wl_entry"].cget("state")) == "disabled":
             return
         name = r["key"]
@@ -610,8 +610,8 @@ class CalibratedPowerPanel:
             self.cal.update_settings({"gain_db": {k: v for k, v in self.gains.items()}})
         except OSError:
             pass
-        self._load_newest()
-        self._refresh_status()
+        self.load_newest()
+        self.refresh_status()
 
     def _optic_changed(self, slot):
         self._set_optic(slot, self.path_vars[slot].get())
@@ -627,12 +627,12 @@ class CalibratedPowerPanel:
             lc = self.laser_cfg.get(r["key"])
             if lc and lc["slot"] == slot:
                 self._apply_laser_wavelength(r)
-                if r["key"] in self.superk_dets and not self._superk_follows(r["key"]):
+                if r["key"] in self.superk_dets and not self.superk_follows(r["key"]):
                     self.linewidths[r["key"]] = 0.0  # a narrow line (532 nm), not the SuperK's band
         if self.superk is not None:
             self._apply_superk()
-        self._load_newest()
-        self._refresh_status()
+        self.load_newest()
+        self.refresh_status()
 
     def _apply_laser_wavelength(self, r):
         """After a laser change: that laser's wavelength, locked if it is fixed."""
@@ -689,7 +689,7 @@ class CalibratedPowerPanel:
         else:
             self.superk.connect()
 
-    def _superk_follows(self, name):
+    def superk_follows(self, name):
         """True while this detector's wavelength should come from the SuperK."""
         want = self.superk_dets.get(name)
         if not want:
@@ -742,7 +742,7 @@ class CalibratedPowerPanel:
             if name not in self.superk_dets:
                 continue
             entry = r["wl_entry"]
-            if st is not None and self._superk_follows(name):
+            if st is not None and self.superk_follows(name):
                 text = f"{st.center_nm:g}"
                 if entry.get() != text or str(entry.cget("state")) != "disabled":
                     entry.configure(state="normal")
@@ -796,7 +796,7 @@ class CalibratedPowerPanel:
         """Warn that the wavelength/linewidth must be typed while the SuperK is not read (measuring goes on)."""
         name = r["key"]
         sk = self.superk
-        follows = self._superk_follows(name)
+        follows = self.superk_follows(name)
         lw, box = r["lw_entry"], r["lw_box"]
         if box is not None:
             if follows:
