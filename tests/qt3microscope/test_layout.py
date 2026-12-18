@@ -1,8 +1,7 @@
 """QT3 Microscope uses only its own code, the hardware drivers and shared
-modules, not the standalone apps (so those can move to their own repo),
-and the old module names still work for the standalone apps."""
+modules. The standalone apps moved to qt3-utils-standaloneapps (2026-12-18):
+nothing in qt3-utils may refer to them any more."""
 import glob
-import importlib
 import os
 import re
 import unittest
@@ -10,43 +9,26 @@ import unittest
 import _paths
 
 OLD_APPS = re.compile(r"qt3utils\.applications\.(?!qt3microscope\b)\w+")
-
-# old name -> new name (2026-12-18)
-MOVED = {
-    "qt3utils.applications.qt3power.superk": "qt3utils.hardware.nkt.superk",
-    "qt3utils.applications.qt3power.pm100d": "qt3utils.hardware.thorlabs.pm100d",
-    "qt3utils.applications.qt3power.calibration": "qt3utils.powercal.calibration",
-    "qt3utils.applications.qt3power.paths": "qt3utils.powercal.paths",
-    "qt3utils.applications.qt3_daq_busy_marker": "qt3utils.hardware.nidaq.busy_marker",
-    "qt3utils.applications.qt3mirror.config": "qt3utils.hardware.flipper_config",
-    "qt3utils.applications.qt3move.microstage.mcl_wrapper": "qt3utils.hardware.mcl.mcl_wrapper",
-    "qt3utils.applications.qt3move.microstage.encoderless_wrapper": "qt3utils.hardware.mcl.encoderless_wrapper",
-    "qt3utils.applications.qt3scan.application_controller": "qt3utils.scanning.scan_controller",
-}
-NEEDS = {"qt3utils.powercal.calibration": ("numpy",), "qt3utils.powercal.paths": ("numpy",),
-         "qt3utils.hardware.flipper_config": ("yaml",),
-         "qt3utils.scanning.scan_controller": ("numpy", "nidaqmx")}
+GONE = ("qt3chromatune", "qt3home", "qt3mirror", "qt3move", "qt3pb", "qt3power", "qt3santec",
+        "qt3scan", "qt3scope", "controllers", "piezo_daq_lock.py", "qt3_daq_busy_marker.py")
 
 
 class Layout(unittest.TestCase):
-    def test_microscope_does_not_import_the_old_apps(self):
+    def test_nothing_refers_to_the_standalone_apps(self):
         bad = []
-        for path in glob.glob(os.path.join(_paths.APP, "**", "*.*"), recursive=True):
+        for path in glob.glob(os.path.join(_paths.SRC, "qt3utils", "**", "*.*"), recursive=True):
             if not path.endswith((".py", ".yaml")):
                 continue
             with open(path, encoding="utf-8") as f:
                 for n, line in enumerate(f, 1):
                     code = line.split("#", 1)[0]
                     if OLD_APPS.search(code):
-                        bad.append(f"{os.path.relpath(path, _paths.APP)}:{n}: {line.strip()}")
-        self.assertEqual(bad, [], "QT3 Microscope still uses a standalone app's module")
+                        bad.append(f"{os.path.relpath(path, _paths.SRC)}:{n}: {line.strip()}")
+        self.assertEqual(bad, [], "a standalone app's module is still used")
 
-    def test_old_names_are_the_moved_modules(self):
-        for old, new in MOVED.items():
-            if not _paths.have(*NEEDS.get(new, ())):
-                continue
-            with self.subTest(old=old):
-                self.assertIs(importlib.import_module(old), importlib.import_module(new))
+    def test_standalone_apps_are_gone(self):
+        apps = os.path.join(_paths.SRC, "qt3utils", "applications")
+        self.assertEqual([g for g in GONE if os.path.exists(os.path.join(apps, g))], [])
 
     def test_optics_curves_moved_with_paths(self):
         folder = os.path.join(_paths.SRC, "qt3utils", "powercal", "optics")

@@ -13,7 +13,7 @@ Microstage:
     velocity: 0.5
 
 PiezoX:
-  import_path : qt3utils.applications.qt3move.piezo.nidaq_position
+  import_path : qt3utils.hardware.nidaq.analogoutputs.nidaqposition
   class_name  : NidaqPositionController
   configure:
     device_name: Dev1
@@ -27,7 +27,7 @@ PiezoX:
     invert_axis: False
 
 PiezoY:
-  import_path : qt3utils.applications.qt3move.piezo.nidaq_position
+  import_path : qt3utils.hardware.nidaq.analogoutputs.nidaqposition
   class_name  : NidaqPositionController
   configure:
     device_name: Dev1
@@ -41,7 +41,7 @@ PiezoY:
     invert_axis: False
 
 PiezoZ:
-  import_path : qt3utils.applications.qt3move.piezo.nidaq_position
+  import_path : qt3utils.hardware.nidaq.analogoutputs.nidaqposition
   class_name  : NidaqPositionController
   configure:
     device_name: Dev1

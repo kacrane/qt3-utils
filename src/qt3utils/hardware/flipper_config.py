@@ -1,7 +1,6 @@
 """Load and validate qt3mirror flipper YAML configuration."""
 from __future__ import annotations
 
-import importlib.resources
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -100,7 +99,7 @@ def load_flipper_config(path: Optional[str] = None) -> Qt3MirrorConfig:
     """
     Load flipper layout from a YAML file.
 
-    If ``path`` is None, loads bundled ``qt3mirror_base.yaml``.
+    ``path`` is required (the bundled qt3mirror_base.yaml moved with qt3mirror).
     """
     if path:
         p = Path(path).expanduser()
@@ -110,11 +109,10 @@ def load_flipper_config(path: Optional[str] = None) -> Qt3MirrorConfig:
             raw = yaml.safe_load(f)
         source_label = str(p.resolve())
     else:
-        root = importlib.resources.files("qt3utils.applications.qt3mirror.config_files")
-        yaml_path = root.joinpath("qt3mirror_base.yaml")
-        with yaml_path.open("r", encoding="utf-8") as f:
-            raw = yaml.safe_load(f)
-        source_label = "qt3mirror_base.yaml (bundled)"
+        # The bundled qt3mirror_base.yaml moved with the qt3mirror app to
+        # qt3-utils-standaloneapps (2026-12-18); QT3 Microscope uses
+        # load_flipper_config_dict with its profile instead.
+        raise ValueError("load_flipper_config needs a config file path")
 
     return load_flipper_config_dict(raw, source_label)
 
