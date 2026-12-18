@@ -28,7 +28,10 @@ class Layout(unittest.TestCase):
 
     def test_standalone_apps_are_gone(self):
         apps = os.path.join(_paths.SRC, "qt3utils", "applications")
-        self.assertEqual([g for g in GONE if os.path.exists(os.path.join(apps, g))], [])
+        # A leftover folder holding only __pycache__ (git rm leaves those) is fine.
+        left = [g for g in GONE if glob.glob(os.path.join(apps, g, "**", "*.py"), recursive=True)
+                or (g.endswith(".py") and os.path.exists(os.path.join(apps, g)))]
+        self.assertEqual(left, [])
 
     def test_optics_curves_moved_with_paths(self):
         folder = os.path.join(_paths.SRC, "qt3utils", "powercal", "optics")
