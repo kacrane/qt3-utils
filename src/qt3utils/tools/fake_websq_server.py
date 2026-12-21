@@ -130,7 +130,8 @@ class FakeWebSQ:
             for ch in range(self.channels):
                 m = mean if ch == 0 else mean * 0.01
                 if ch < len(self.latched) and self.latched[ch]:
-                    m = 0.0
+                    # latched: 0, but a short burst about once a second (TQLM 2026-12-21)
+                    m = mean * 0.2 if (t_end % 1.1) < 0.1 else 0.0
                 vals.append(int(self._rng.poisson(m)) if self.poisson else int(round(m)))
             line = (f"{time.time():.3f}," + ",".join(str(v) for v in vals) + "\n").encode()
             if self.latency_s:

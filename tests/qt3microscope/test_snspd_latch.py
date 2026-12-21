@@ -25,7 +25,7 @@ class LatchCheck(unittest.TestCase):
     def setUp(self):
         from qt3utils.applications.qt3microscope import counters
         self.c = counters
-        counters._latch.update(win=None, zeros=0, dismissed=False)
+        counters._latch.update(win=None, zeros=0, live=0, latched=False, dismissed=False)
         self.cfg = {"detector": "SNSPD", "warn_latched": True, "counter": {"class_name": "X", "import_path": "x"}}
 
     def test_off_without_flag(self):
@@ -38,15 +38,27 @@ class LatchCheck(unittest.TestCase):
         self.assertEqual(len(w.calls), 1)                                  # window asked once
         self.assertTrue(self.c.check_latched(w, [0, 0], self.cfg))
         self.assertEqual(len(w.calls), 1)
-        self.assertFalse(self.c.check_latched(w, [0, 85], self.cfg))       # counts back
+        self.assertTrue(self.c.check_latched(w, [0, 85], self.cfg))        # one read with counts: not yet
+        self.assertFalse(self.c.check_latched(w, [90] * 20, self.cfg))     # counts back for good
         self.assertIsNone(self.c._latch["win"])
+
+    def test_short_bursts_keep_it_open(self):
+        """A latched SNSPD's ~0.1 s bursts about once a second (TQLM 2026-12-21)."""
+        w = _Widget()
+        stream = ([0] * 30 + [60, 70, 65]) * 6  # 30 ms samples: 0.9 s of 0, then 3 with counts
+        for i in range(0, len(stream), 5):
+            self.c.check_latched(w, stream[i:i + 5], self.cfg)
+        self.assertEqual(len(w.calls), 1)      # opened once, never closed and reopened
+        self.assertTrue(self.c._latch["latched"])
 
     def test_dismissed_stays_closed_until_counts(self):
         w = _Widget()
         self.c._latch["dismissed"] = True
         self.assertTrue(self.c.check_latched(w, [0, 0, 0], self.cfg))
         self.assertEqual(w.calls, [])
-        self.c.check_latched(w, [5], self.cfg)
+        self.c.check_latched(w, [5, 6, 7], self.cfg)
+        self.assertTrue(self.c._latch["dismissed"])   # a burst is not enough
+        self.c.check_latched(w, [5] * 20, self.cfg)
         self.assertFalse(self.c._latch["dismissed"])
 
 

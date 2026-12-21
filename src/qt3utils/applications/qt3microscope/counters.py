@@ -160,15 +160,19 @@ def clear_no_counts_warning(values):
 # measurement keeps running) and closes by itself once counts come back. Its
 # Reset button sets the bias to 0 and back (set by the window: latch_reset).
 # Only for profiles whose scope section sets warn_latched: true.
-LATCH_ZEROS = 3          # this many 0 reads in a row (the newest ones) mean latched
-_latch = {"win": None, "zeros": 0, "dismissed": False}
+LATCH_ZEROS = 3          # this many 0 reads in a row mean latched
+# A latched SNSPD can give short bursts of counts (~0.1 s about once a second,
+# TQLM 2026-12-21) and latch again, so the warning closes only after this
+# many reads in a row with counts, not at the first one.
+LATCH_CLEAR = 20
+_latch = {"win": None, "zeros": 0, "live": 0, "latched": False, "dismissed": False}
 latch_reset = {"fn": None}   # fn(on_done) that cycles the bias, or None
 
 
 def check_latched(widget, values, cfg, what="scan"):
-    """Look at a read (counts per sample/pixel, newest last). Opens the
-    latch warning when the newest LATCH_ZEROS reads are 0, closes it once
-    counts come back. Returns True while it thinks the SNSPD is latched."""
+    """Look at a read (counts per sample/pixel, oldest first). Opens the
+    latch warning after LATCH_ZEROS reads of 0 in a row and closes it after
+    LATCH_CLEAR reads with counts in a row. Returns True while latched."""
     if not (cfg or {}).get("warn_latched", False):
         return False
     try:
@@ -177,19 +181,21 @@ def check_latched(widget, values, cfg, what="scan"):
         v = v[np.isfinite(v)]
     except Exception:
         return False
-    if v.size == 0:
-        return _latch["win"] is not None
-    if np.any(v != 0):
-        # zeros at the end of this read still count toward the next one
-        nz = np.flatnonzero(v != 0)
-        _latch["zeros"] = int(v.size - 1 - nz[-1])
-        if _latch["zeros"] < LATCH_ZEROS:
+    for x in v:
+        if x == 0:
+            _latch["zeros"] += 1
+            _latch["live"] = 0
+            if _latch["zeros"] >= LATCH_ZEROS:
+                _latch["latched"] = True
+        else:
+            _latch["live"] += 1
+            _latch["zeros"] = 0
+            if _latch["latched"] and _latch["live"] >= LATCH_CLEAR:
+                _latch["latched"] = False
+    if not _latch["latched"]:
+        if _latch["win"] is not None or _latch["dismissed"]:
             _latch["dismissed"] = False
             _close_latch()
-            return False
-    else:
-        _latch["zeros"] += int(v.size)
-    if _latch["zeros"] < LATCH_ZEROS:
         return False
     if _latch["win"] is None and not _latch["dismissed"]:
         name = detector_name(cfg)
