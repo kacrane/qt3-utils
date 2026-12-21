@@ -311,3 +311,72 @@ def _show_latch(widget, title, text, go_to=None):
         _latch["win"] = win
     except tk.TclError:
         _latch["win"] = None
+
+
+# -- photodiode saturation (Kendall, 2026-12-21) -------------------------------
+SATURATION_V = 9.5  # default: the PDA10CS2 tops out near 10 V into the DAQ's high-impedance input
+_saturation = {"win": None}
+
+
+def saturation_limit(pd):
+    """Volts at or above which a photodiode counts as saturated (profile: saturation_v)."""
+    try:
+        return float((pd or {}).get("saturation_v") or SATURATION_V)
+    except (TypeError, ValueError):
+        return SATURATION_V
+
+
+def saturated_count(values, pd):
+    """How many readings are at or above the photodiode's saturation level."""
+    import numpy as np
+    v = np.asarray(values, dtype=float)
+    return int(np.sum(np.isfinite(v) & (v >= saturation_limit(pd))))
+
+
+def warn_if_saturated(widget, values, pd, what="scan"):
+    """Open (or refresh) a "photodiode saturated" window when any reading is
+    at its saturation level. Returns True if saturated. Never stops the scan."""
+    n = saturated_count(values, pd)
+    if not n:
+        return False
+    name = (pd or {}).get("name", "photodiode")
+    limit = saturation_limit(pd)
+    text = (f"The {name} reads {limit:g} V or more on {n} point{'s' if n != 1 else ''} of this {what}: it is "
+            "saturated there, so the brightest spots are flat-topped (and a fit or Optimize can miss the "
+            f"center). Lower its gain or the light. The {what} keeps running.")
+    logging.getLogger(__name__).warning("%s saturated (%d points >= %g V) during %s", name, n, limit, what)
+    widget.after(10, lambda: _show_saturated(widget, f"{name} saturated", text))
+    return True
+
+
+def _show_saturated(widget, title, text):
+    import tkinter as tk
+    from tkinter import ttk
+    win = _saturation["win"]
+    try:
+        if win is not None and win.winfo_exists():
+            win.title(title)
+            win.msg.configure(text=text)
+            win.lift()
+            return
+    except tk.TclError:
+        pass
+    try:
+        top = widget.winfo_toplevel()
+        win = tk.Toplevel(top)
+        win.title(title)
+        win.transient(top)
+        win.resizable(False, False)
+        scale = max(1.0, win.winfo_fpixels("1i") / 96.0)
+        body = ttk.Frame(win, padding=int(14 * scale))
+        body.pack(fill="both", expand=True)
+        win.msg = ttk.Label(body, text=text, wraplength=int(360 * scale), justify="left")
+        win.msg.pack(anchor="w")
+        ttk.Button(body, text="OK", command=win.destroy).pack(anchor="e", pady=(int(10 * scale), 0))
+        win.update_idletasks()
+        x = top.winfo_rootx() + (top.winfo_width() - win.winfo_reqwidth()) // 2
+        y = top.winfo_rooty() + (top.winfo_height() - win.winfo_reqheight()) // 3
+        win.geometry(f"+{max(0, x)}+{max(0, y)}")
+        _saturation["win"] = win
+    except tk.TclError:
+        pass

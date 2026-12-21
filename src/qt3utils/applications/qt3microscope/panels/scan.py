@@ -19,6 +19,11 @@ Differences from the standalone qdlscan windows:
   restarts afterwards; the Stage drawer won't move the piezos.
 - Each image row is its own DAQ job, so Pause takes effect after the
   current row and the power panel keeps updating between rows.
+- Image settings > Detector (2026-12-21): the photon counter or a
+  photodiode behind the flip mirrors (TQLM: PDA10CS2 on ai1), read as one
+  hardware-timed DAQ job per row (scan_photodiode.py), in volts. Start (and
+  opening the tab) moves the mirrors to that photodiode's path with
+  automatic mirrors on.
 """
 
 import datetime
@@ -30,7 +35,8 @@ from tkinter import filedialog, ttk
 
 import numpy as np
 
-from qt3utils.applications.qt3microscope.widgets import GRAY, RED, ScrollColumn, StatusLine, scroll_with_wheel
+from qt3utils.applications.qt3microscope.widgets import (GRAY, RED, ScrollColumn, StatusLine, ToolTip,
+                                                         scroll_with_wheel)
 from qt3utils.applications.qt3microscope import counters, savedir, statefiles
 from qt3utils.applications.qt3microscope.util import mmss, qt3utils_version
 # Scan range and peak fitting (no Tk, so the tests can run them): scan_fit.py
@@ -40,6 +46,8 @@ from qt3utils.applications.qt3microscope.theme import C, save_figure
 
 # Image scan time box: per row (s) or per pixel (ms), and its value in seconds (both setups).
 TIME_STATE_FILE = "qt3microscope_image_time.json"
+# XYZ Optimization's detector choice.
+LINE_STATE_FILE = "qt3microscope_xyz.json"
 
 
 def _load_time_state():
@@ -136,8 +144,14 @@ class ScanEngine:
     while a scan runs.
     """
 
-    def __init__(self, hub, stage, scope, scan_cfg, counter_cfg):
+    def __init__(self, hub, stage, scope, scan_cfg, counter_cfg, photodiodes=None):
         self.hub = hub
+        # Photodiodes behind the flip mirrors that the Image scan's Detector
+        # dropdown offers: {name, label, device, channel, path} (main.py).
+        self.photodiodes = [dict(p) for p in (photodiodes or []) if p.get("channel") and p.get("path")]
+        # The Image scan tab's detector choice: None = the photon counter,
+        # else one of photodiodes (set by the tab).
+        self.image_detector = None
         self.worker = hub.worker("daq")
         self.stage = stage
         self.scope = scope
@@ -180,22 +194,52 @@ class ScanEngine:
         return self.stage.positions[AXIS_INDEX[axis]]
 
     # -- DAQ ownership ---------------------------------------------------------
-    def acquire(self, reason, then):
-        """Take the counter and piezos for a scan, then call then(). False if already busy."""
-        from qt3utils.applications.qt3microscope.hub import COUNTER, PIEZOS
+    def acquire(self, reason, then, photodiode=None):
+        """Take the counter and piezos for a scan, then call then(). False if
+        already busy. photodiode: a scan read with that photodiode (the
+        mirrors go to its path instead of the photon counter's)."""
+        from qt3utils.applications.qt3microscope.hub import ANALOG_IN, COUNTER, PIEZOS
         if self._claim is not None:
             return False
+        if photodiode is not None and self.hub.holder(ANALOG_IN):
+            return False  # a Santec sweep has the analog inputs
+        # The photon counter is taken for photodiode scans too: the light goes
+        # to the photodiode, so the scope pauses rather than count nothing.
         self._claim = self.hub.claim(reason, COUNTER, PIEZOS)
         if self._claim is None:
             return False
+        self._claim_pd = photodiode
         if self.scope is not None:
-            self.scope.release_counter(lambda was: self._acquired(was, then))
+            self.scope.release_counter(lambda was: self._acquired(was, then, photodiode))
         else:
-            self._acquired(False, then)
+            self._acquired(False, then, photodiode)
         return True
 
-    def _acquired(self, scope_was_running, then):
+    def busy_reason(self, photodiode=None):
+        """Why acquire() would refuse now, for the status line."""
+        from qt3utils.applications.qt3microscope.hub import ANALOG_IN
+        if self.busy:
+            return self.busy
+        if photodiode is not None and self.hub.holder(ANALOG_IN):
+            return self.hub.holder(ANALOG_IN)
+        return self.hub.blocked() or "busy"
+
+    def mirror_mode(self, photodiode=None):
+        """The flip mirrors' automatic mode for a scan: "counter", or the
+        photodiode's path (TQLM: "photodiode", the Laser - Photodiode preset
+        without the excitation mirror)."""
+        return (photodiode or {}).get("path") or "counter"
+
+    def _acquired(self, scope_was_running, then, photodiode=None):
         self._scope_was_running = scope_was_running
+        if photodiode is not None:
+            flippers = getattr(self.hub, "flippers", None)
+            mode = self.mirror_mode(photodiode)
+            if flippers is not None and mode in getattr(flippers, "auto_targets", {}):
+                flippers.auto_switch(mode, then, label=f"Auto: {mode.capitalize()}")
+            else:
+                then()
+            return
         # Lets the flip mirrors move to the photon counter first (File >
         # Preferences) and the SNSPD temperature chip note it (hub.on_counting).
         what = self.busy.replace(" is running.", "").replace(" is ending.", "").rstrip(".") or "SNSPD data"
@@ -207,9 +251,15 @@ class ScanEngine:
             self._claim = None
         if self.stage is not None:
             self.stage.refresh_positions()
+        pd, self._claim_pd = getattr(self, "_claim_pd", None), None
         if self.scope is not None and self._scope_was_running:
             self._scope_was_running = False
-            self.scope.start()
+            if pd is not None and hasattr(self.scope, "follow_mirrors"):
+                # The mirrors are on the photodiode: the scope restarts on it
+                # rather than flip them back to the photon counter.
+                self.scope.follow_mirrors(pd, restart=True)
+            else:
+                self.scope.start()
 
     def ctrl(self):
         """The ScanController (call on the DAQ worker)."""
@@ -227,6 +277,11 @@ class ScanEngine:
 
     def submit(self, name, fn, on_done):
         self.worker.submit(name, fn, on_done)
+
+    def positioner(self, axis):
+        """The Stage drawer's positioner for an axis (call on the DAQ worker).
+        Photodiode scans use these directly, so they never open the photon counter."""
+        return self.stage.positioner(AXIS_INDEX[axis])
 
     def close(self):
         """Window closing: tabs stop queueing rows; free the counter after the current one."""
@@ -441,7 +496,7 @@ class ImageScanTab(_PlotTab):
         # controls are on a second row under the first.
         self.pinned = None
         engine.image_scans = lambda: self.scans
-        engine.image_norm = lambda: self.norm
+        engine.image_norm = lambda: self._norm_for(self.scans[-1]) if self.scans else self.norm
         self.pin_btn = ttk.Button(self.top, text="Pin →", command=self.pin)
         self.pin_btn.pack(side="left", padx=(0, 4))
         row2 = ttk.Frame(self.top.master, padding=(4, 0, 4, 4))
@@ -463,6 +518,7 @@ class ImageScanTab(_PlotTab):
         self._pause = False
         self._cancel = False
         self.norm = (None, None)
+        self.norm_unit = "cts/s"  # units Minimum/Maximum were set in (scans in other units scale themselves)
         r = 0
         self._heading(r, "Confocal image")
         self.range_e = self._entry(r + 1, "Range (µm)", self.cfg.get("range", 80))
@@ -512,7 +568,7 @@ class ImageScanTab(_PlotTab):
         self.histogram = BrightnessHistogram(
             box, 0, self.scale,
             values=lambda: self.shown["data_z"] if self.shown is not None else [],
-            norm=lambda: self.norm, min_entry=lambda: self.min_e, max_entry=lambda: self.max_e,
+            norm=lambda: self._norm_for(self.shown) if self.shown is not None else self.norm, min_entry=lambda: self.min_e, max_entry=lambda: self.max_e,
             visible=self.img_open.get, on_release=self.set_norm)
         self.min_e = self._box_entry(box, 1, "Minimum (cts/s)", 0)
         self.max_e = self._box_entry(box, 2, "Maximum (cts/s)", 5000)
@@ -525,13 +581,41 @@ class ImageScanTab(_PlotTab):
         # Off: the pinned image scales itself (its own darkest to brightest
         # pixel). On: it uses the same Minimum and Maximum as the left image.
         self.norm_pinned = tk.BooleanVar(value=False)
-        ttk.Checkbutton(box, text="Same range on pinned image", variable=self.norm_pinned,
-                        command=self.redraw).grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.norm_pinned_cb = ttk.Checkbutton(box, text="Same range on pinned image", variable=self.norm_pinned,
+                                              command=self.redraw)
+        self.norm_pinned_cb.grid(row=4, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self._norm_pinned_tip = ToolTip(self.norm_pinned_cb, lambda: (
+            "Grayed out: the pinned image was taken with a different detector, so it keeps its own range."
+            if self._detectors_differ() else
+            "On: the pinned image uses the same Minimum and Maximum as the left one."))
         # Off: the time box above is the time per row. On: time per pixel. The
         # value is converted when you switch, using the number of pixels.
         ttk.Checkbutton(box, text="Time per pixel (instead of per row)", variable=self.time_per_pixel,
                         command=self._switch_time_mode).grid(row=5, column=0, columnspan=2, sticky="w",
                                                              pady=(4, 0))
+        # Detector (Kendall, 2026-12-21): the photon counter, or a photodiode
+        # behind the flip mirrors on the DAQ (TQLM: PDA10CS2), read in one
+        # hardware-timed job per row (scan_photodiode.py), so rows take just
+        # their set time. Remembered with the time setting.
+        self.detector_combo = None
+        self._detector_names = [self._counter_choice()] + [self._pd_choice(p) for p in engine.photodiodes]
+        saved = self._time_state.get("detector")
+        engine.image_detector = next((p for p in engine.photodiodes if p["name"] == saved), None)
+        if engine.photodiodes:
+            drow = ttk.Frame(box)
+            drow.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
+            ttk.Label(drow, text="Detector").pack(side="left")
+            pd = engine.image_detector
+            self.detector_var = tk.StringVar(value=self._pd_choice(pd) if pd else self._detector_names[0])
+            self.detector_combo = ttk.Combobox(drow, textvariable=self.detector_var, values=self._detector_names,
+                                               state="readonly",
+                                               width=max(len(n) for n in self._detector_names) + 1)
+            self.detector_combo.pack(side="left", padx=(4, 0))
+            self.detector_combo.bind("<<ComboboxSelected>>", lambda _e: self._detector_changed())
+            ToolTip(self.detector_combo, "What the image scan records: the photon counter (counts/s), or a "
+                    "photodiode behind the flip mirrors on the DAQ (volts; each row is one hardware-timed DAQ "
+                    "job, so it is faster). With automatic mirrors on, Start moves the mirrors to the chosen "
+                    "detector. Not while a scan is running or paused.")
         self._img_box_row = r + 6
         self.pos_var = tk.StringVar(value="")
         ttk.Label(self.left, textvariable=self.pos_var, justify="left",
@@ -544,6 +628,7 @@ class ImageScanTab(_PlotTab):
         self.status = ScanProgress(self.left, engine.hub, "Image scan", scale)
         self.status.grid(row=r + 12, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self.status.finish()
+        self._norm_labels()
         self._lock_left_width()
         self._show_position()
         self.range_e.bind("<KeyRelease>", lambda e: self.redraw() if self.shown is None else None)
@@ -583,6 +668,8 @@ class ImageScanTab(_PlotTab):
         pinned_busy = self.pinned is None or self.pinned is self.running
         self.save_pin_btn.configure(state="disabled" if pinned_busy else "normal")
         self.unpin_btn.configure(state="disabled" if self.pinned is None else "normal")
+        if getattr(self, "detector_combo", None) is not None:
+            self.detector_combo.configure(state="disabled" if busy else "readonly")
         if hasattr(self, "thumbs"):
             self._gallery_marks()
 
@@ -610,7 +697,8 @@ class ImageScanTab(_PlotTab):
     def _thumb_photo(self, scan):
         from PIL import Image, ImageTk
         z = np.array(scan["data_z"], dtype=float)
-        lo, hi = self.norm if self.norm[0] is not None else (np.nanmin(z) if np.any(np.isfinite(z)) else 0.0,
+        norm = self.norm if self.unit(scan) == self.norm_unit else (None, None)  # V scans scale themselves
+        lo, hi = norm if norm[0] is not None else (np.nanmin(z) if np.any(np.isfinite(z)) else 0.0,
                                                               np.nanmax(z) if np.any(np.isfinite(z)) else 1.0)
         g = np.clip((z - lo) / ((hi - lo) or 1.0), 0, 1) * 255
         g = np.where(np.isfinite(z), g, int(C.plot_unscanned[1:3], 16))  # rows not scanned yet: gray
@@ -719,6 +807,7 @@ class ImageScanTab(_PlotTab):
 
     def _show(self, scan):
         super()._show(scan)
+        self._norm_labels()
         self._buttons()
 
     # -- settings ----------------------------------------------------------
@@ -749,13 +838,87 @@ class ImageScanTab(_PlotTab):
         self._time_label()
         self._save_time_state()
 
-    def _save_time_state(self):
+    def _save_time_state(self):  # also keeps the detector choice
         try:
             value = self._time_seconds()
         except ValueError:
             value = self._time_state.get("value")
-        self._time_state = {"per_pixel": bool(self.time_per_pixel.get()), "value": value}
+        self._time_state = {"per_pixel": bool(self.time_per_pixel.get()), "value": value,
+                            "detector": self._time_state.get("detector")}
         _save_time_state(self._time_state)
+
+    # -- detector (photon counter or a photodiode) -------------------------------
+    def _counter_choice(self):
+        return self._counter_label(self.engine)
+
+    @staticmethod
+    def _counter_label(engine):
+        return f"{counters.detector_name(engine.counter_cfg)} (photon counter)"
+
+    @staticmethod
+    def _pd_choice(p):
+        return f"{p['name']} (photodiode)"
+
+    def _detector_changed(self):
+        if self.running is not None or self.paused is not None:
+            pd = self.engine.image_detector
+            self.detector_var.set(self._pd_choice(pd) if pd else self._detector_names[0])
+            self.status.set("Change the detector after the scan ends (or Cancel the paused scan).")
+            return
+        label = self.detector_var.get()
+        pd = next((p for p in self.engine.photodiodes if self._pd_choice(p) == label), None)
+        self.set_detector(pd)
+        # Picking a detector moves the flip mirrors to it, automatic mirrors
+        # on or not; the scope and XYZ Optimization then follow the mirrors
+        # (Kendall, 2026-12-21).
+        flippers = getattr(self.engine.hub, "flippers", None)
+        if flippers is not None and self.engine.busy == "":
+            flippers.move_to(self.engine.mirror_mode(pd))
+
+    def set_detector(self, pd):
+        """Pick the detector (None = photon counter) without moving any mirror
+        (used when the mirrors moved: main.py). Not during a scan."""
+        if self.running is not None or self.paused is not None:
+            return
+        if pd is not None:
+            pd = next((p for p in self.engine.photodiodes if p["name"] == pd.get("name")), None)
+        self.engine.image_detector = pd
+        if self.detector_combo is not None:
+            self.detector_var.set(self._pd_choice(pd) if pd else self._detector_names[0])
+        if self._time_state.get("detector") != (pd["name"] if pd else None):
+            self._time_state["detector"] = pd["name"] if pd else None
+            self._save_time_state()
+        self._norm_labels()
+
+    @staticmethod
+    def unit(scan):
+        """Units of a scan's pixels: "cts/s" (photon counter) or "V" (photodiode)."""
+        return (scan or {}).get("unit", "cts/s")
+
+    def _current_unit(self):
+        """Units of the scan on the left, or of the chosen detector if none."""
+        if self.shown is not None:
+            return self.unit(self.shown)
+        return "V" if self.engine.image_detector is not None else "cts/s"
+
+    def _norm_labels(self):
+        """Minimum/Maximum labels follow the units on the left; each unit
+        keeps its own typed values (cts/s 0-5000, V 0-1 at first)."""
+        u = self._current_unit()
+        old = getattr(self, "_labels_unit", "cts/s")
+        if u != old:
+            vals = getattr(self, "_entry_vals", {"V": ("0", "1")})
+            vals[old] = (self.min_e.get(), self.max_e.get())
+            self._entry_vals = vals
+            lo, hi = vals.get(u, ("0", "5000"))
+            for e, v in ((self.min_e, lo), (self.max_e, hi)):
+                e.delete(0, "end")
+                e.insert(0, v)
+        self._labels_unit = u
+        for e, word in ((self.min_e, "Minimum"), (self.max_e, "Maximum")):
+            lbl = getattr(e, "_label", None)
+            if lbl is not None:
+                lbl.configure(text=f"{word} ({u})")
 
     def _read_settings(self):
         rng = float(self.range_e.get())
@@ -789,10 +952,11 @@ class ImageScanTab(_PlotTab):
         except ValueError as e:
             self.status.set(str(e))
             return
-        if not self.engine.acquire("An image scan is running.", lambda: self._begin(rng, n, t)):
-            self.status.set(f"Busy: {self.engine.busy}")
+        pd = self.engine.image_detector
+        if not self.engine.acquire("An image scan is running.", lambda: self._begin(rng, n, t, pd), photodiode=pd):
+            self.status.set(f"Busy: {self.engine.busy_reason(pd)}")
 
-    def _begin(self, rng, n, t):
+    def _begin(self, rng, n, t, pd=None):
         unknown = [a for a in ("x", "y", "z") if self.engine.position(a) is None]
         before = tuple(self.engine.position(a) for a in ("x", "y"))  # go back here after
         pos = [self.engine.position(a) or 0.0 for a in ("x", "y", "z")]
@@ -807,7 +971,11 @@ class ImageScanTab(_PlotTab):
                 "data_x": np.linspace(mn1, mx1, n), "data_y": np.linspace(mn2, mx2, n),
                 "data_z": np.full((n, n), np.nan), "index": 0, "return_to": before,
                 "mode": self.cfg.get("mode", "raster"),
-                "title": f"Image {sid}  {ts.strftime('%H:%M:%S')}  {rng:g} µm, {n} px, {t:g} s/row"}
+                # photodiode: the DAQ input it was read with (None = photon counter)
+                "photodiode": dict(pd) if pd else None, "unit": "V" if pd else "cts/s",
+                "detector": pd["name"] if pd else counters.detector_name(self.engine.counter_cfg),
+                "title": f"Image {sid}  {ts.strftime('%H:%M:%S')}  {rng:g} µm, {n} px, {t:g} s/row"
+                         + (f", {pd['name']}" if pd else "")}
         if not self.pin_manual and self.shown is not None:
             self.pinned = self.shown  # nothing pinned by hand: the previous scan moves over
         self._add_scan(scan)
@@ -817,9 +985,10 @@ class ImageScanTab(_PlotTab):
     def pause_or_continue(self):
         if self.paused is not None and self.running is None:
             scan = self.paused
+            pd = scan.get("photodiode")
             if not self.engine.acquire("An image scan is running.",
-                                       lambda: self._run(scan, f"Continuing image {scan['id']}...")):
-                self.status.set(f"Busy: {self.engine.busy}")
+                                       lambda: self._run(scan, f"Continuing image {scan['id']}..."), photodiode=pd):
+                self.status.set(f"Busy: {self.engine.busy_reason(pd)}")
         elif self.running is not None:
             self._pause = True
             self.status.set("Pausing after this row...")
@@ -860,9 +1029,39 @@ class ImageScanTab(_PlotTab):
         self._run_started = (time.time(), scan["index"])
         self.status.rows(scan["index"], scan["n_pixels"], *self._run_started)
         self._buttons()
+        if scan.get("photodiode"):  # nothing to start: each row is its own DAQ job
+            self.engine.submit("scan start", lambda: None, self._row_or_fail)
+            return
         self.engine.submit("scan start", lambda: self.engine.ctrl().counter_controller.start(), self._row_or_fail)
 
+    def _photodiode_row_job(self, scan, index):
+        """One row read with a photodiode: a hardware-timed DAQ job (scan_photodiode.py)."""
+        from qt3utils.applications.qt3microscope.panels.scan_photodiode import photodiode_row
+        pd = scan["photodiode"]
+        ax1 = self.engine.positioner(scan["axis_1"])
+        ax2 = self.engine.positioner(scan["axis_2"])
+        settle = float(self.engine.cfg.get("inter_scan_settle_time", 0.01))
+        n = scan["n_pixels"]
+        lo, hi = scan["min_position_1"], scan["max_position_1"]
+        back = scan.get("mode", "raster") == "snake" and index % 2 == 1
+        positions = np.linspace(hi, lo, n) if back else np.linspace(lo, hi, n)
+        ax2.go_to_position(position=float(scan["data_y"][index]))
+        ax1.go_to_position(position=float(positions[0]))  # row start, then let the piezos settle
+        time.sleep(settle)
+        row = photodiode_row(ax1, positions, scan["time_per_pixel"], pd["device"], pd["channel"],
+                             settle_fraction=float(self.cfg.get("photodiode_settle_fraction", 0.0)))
+        if back:
+            row = row[::-1]
+        elif scan.get("mode", "raster") != "snake":
+            for pos in np.linspace(hi, lo, n):  # raster: ramp back, as the counter rows do
+                ax1.go_to_position(position=float(pos))
+                if settle > 0:
+                    time.sleep(settle / n)
+        return row
+
     def _row_job(self, scan, index):
+        if scan.get("photodiode"):
+            return self._photodiode_row_job(scan, index)
         c = self.engine.ctrl()
         ax1 = getattr(c, f"{scan['axis_1']}_axis_controller")
         ax2 = getattr(c, f"{scan['axis_2']}_axis_controller")
@@ -911,12 +1110,20 @@ class ImageScanTab(_PlotTab):
             scan["data_z"][i] = result
             scan["index"] = i + 1
             # First row all 0 counts almost always means the detector is off.
-            if not (i == 0 and counters.warn_if_no_counts(self.frame, result, self.engine.counter_cfg,
-                                                          "image scan")):
+            # (Photon counter only: a photodiode reads volts, and the SNSPD
+            # gets no light then, so its latch check doesn't apply.)
+            if scan.get("photodiode"):
+                # Saturation instead (once per scan; the window says how many points).
+                if not scan.get("saturated") and counters.warn_if_saturated(
+                        self.frame, result, scan["photodiode"], "image scan"):
+                    scan["saturated"] = True
+            elif not (i == 0 and counters.warn_if_no_counts(self.frame, result, self.engine.counter_cfg,
+                                                            "image scan")):
                 counters.clear_no_counts_warning(result)
             was_latched = counters._latch["latched"]
-            if counters.check_latched(self.frame, result, self.engine.counter_cfg, "image scan",
-                                      go_to=self._go_to_latch) and not was_latched:
+            if (not scan.get("photodiode")
+                    and counters.check_latched(self.frame, result, self.engine.counter_cfg, "image scan",
+                                               go_to=self._go_to_latch) and not was_latched):
                 self.latch_point = self._find_latch_point(scan, i)
             if self.shown is scan or self.pinned is scan:
                 self.redraw()
@@ -927,6 +1134,12 @@ class ImageScanTab(_PlotTab):
 
     def _finish(self, scan, text, home, paused=False, canceled=False):
         def stop_job():
+            if scan.get("photodiode"):  # no counter: only go home
+                if home:
+                    for axis, pos in zip((scan["axis_1"], scan["axis_2"]), scan["return_to"]):
+                        if pos is not None:
+                            self.engine.positioner(axis).go_to_position(position=pos)
+                return
             c = self.engine.ctrl()
             c.counter_controller.stop()
             if home:  # back to where the piezos were before the scan started
@@ -971,30 +1184,38 @@ class ImageScanTab(_PlotTab):
 
     @staticmethod
     def _box_entry(box, row, label, value, width=8):
-        ttk.Label(box, text=label).grid(row=row, column=0, sticky="w", pady=2)
+        lbl = ttk.Label(box, text=label)
+        lbl.grid(row=row, column=0, sticky="w", pady=2)
         e = ttk.Entry(box, width=width)
         e.insert(0, str(value))
         e.grid(row=row, column=1, sticky="e", padx=(6, 0), pady=2)
+        e._label = lbl
         return e
 
     def _norm_for(self, scan):
         """(lo, hi) for scan, or (None, None) for its own darkest to brightest
         pixel: the pinned image follows Minimum/Maximum only when "Same range
         on pinned image" is checked."""
-        if scan is self.pinned and scan is not self.shown and not self.norm_pinned.get():
+        if scan is self.pinned and scan is not self.shown and (not self.norm_pinned.get()
+                                                               or self._detectors_differ()):
             return (None, None)
+        if scan is not None and self.unit(scan) != self.norm_unit:
+            return (None, None)  # e.g. a photodiode scan (V) while Minimum/Maximum are in cts/s
         return self.norm
 
     # -- display -------------------------------------------------------------
     def set_norm(self):
         try:
             lo, hi = float(self.min_e.get()), float(self.max_e.get())
-            if lo > hi or lo < 0:
+            # Photodiode volts can sit a little below 0 (offset); counts can't.
+            if lo > hi or (lo < 0 and self._current_unit() != "V"):
                 raise ValueError
         except ValueError:
-            self.status.set("Minimum must be ≥ 0 and below the maximum.")
+            self.status.set("Minimum must be ≥ 0 and below the maximum." if self._current_unit() != "V"
+                            else "Minimum must be below the maximum.")
             return
         self.norm = (lo, hi)
+        self.norm_unit = self._current_unit()
         self.redraw()
         for sc in self.scans:
             self._gallery_update(sc)
@@ -1030,6 +1251,15 @@ class ImageScanTab(_PlotTab):
             self._outline(ax2, self.shown, self.pinned)
         self.canvas.draw_idle()
         self.histogram.draw()
+        # Different detectors (e.g. SNSPD cts/s and PDA10CS2 V) can't share a range.
+        self.norm_pinned_cb.configure(state="disabled" if self._detectors_differ() else "normal")
+
+    def _detectors_differ(self):
+        """True when the left and the pinned scan were taken with different detectors."""
+        a, b = self.shown, self.pinned
+        if a is None or b is None or a is b:
+            return False
+        return (a.get("detector"), self.unit(a)) != (b.get("detector"), self.unit(b))
 
     def _newest(self):
         return self.scans[-1] if self.scans else None
@@ -1075,7 +1305,7 @@ class ImageScanTab(_PlotTab):
             img.set_norm(Normalize(vmin=norm[0], vmax=norm[1]))
         cax = self.fig.add_axes([(x0 + left + side + pad) / w, bottom / h, bar / w, side / h])
         cbar = self.fig.colorbar(img, cax=cax)
-        cbar.ax.set_title("cts/s", fontsize=FONT - 1, pad=3)
+        cbar.ax.set_title(self.unit(scan), fontsize=FONT - 1, pad=3)
         cbar.ax.tick_params(labelsize=FONT - 1)
         ax.set_xlabel(f"{scan['axis_1']} position (µm)", fontsize=FONT)
         ax.set_ylabel(f"{scan['axis_2']} position (µm)", fontsize=FONT)
@@ -1216,7 +1446,8 @@ class ImageScanTab(_PlotTab):
         if norm[0] is not None:
             from matplotlib.colors import Normalize
             img.set_norm(Normalize(vmin=norm[0], vmax=norm[1]))
-        fig.colorbar(img, ax=ax).ax.set_ylabel("Intensity (cts/s)", rotation=270, labelpad=15)
+        label = f"Photodiode {scan.get('detector', '')} (V)" if scan.get("photodiode") else "Intensity (cts/s)"
+        fig.colorbar(img, ax=ax).ax.set_ylabel(label, rotation=270, labelpad=15)
         ax.set_xlabel(f"{scan['axis_1']} position (µm)")
         ax.set_ylabel(f"{scan['axis_2']} position (µm)")
         fig.tight_layout()
@@ -1243,9 +1474,19 @@ class ImageScanTab(_PlotTab):
             ds = df.create_dataset("scan_settings/scan_mode", data=s.get("mode", "raster"))
             ds.attrs["units"] = "None"
             ds.attrs["description"] = "raster: every row the same way; snake: odd rows backwards."
+            ds = df.create_dataset("scan_settings/detector", data=s.get("detector", ""))
+            ds.attrs["units"] = "None"
+            pd = s.get("photodiode")
+            if pd:
+                ds.attrs["description"] = (f"Photodiode on DAQ {pd['device']}/{pd['channel']}, mean volts per "
+                                           "pixel (data/voltages), one hardware-timed DAQ job per row.")
+                values = (("voltages", s["data_z"], "Volts"),)
+            else:
+                ds.attrs["description"] = "Photon counter (data/count_rates)."
+                values = (("count_rates", s["data_z"], "Counts per second"),
+                          ("counts", s["data_z"] * s["time_per_pixel"], "Counts"))
             for key, data, units in (("positions_axis_1", s["data_x"], um), ("positions_axis_2", s["data_y"], um),
-                                     ("count_rates", s["data_z"], "Counts per second"),
-                                     ("counts", s["data_z"] * s["time_per_pixel"], "Counts")):
+                                     *values):
                 ds = df.create_dataset(f"data/{key}", data=data)
                 ds.attrs["units"] = units
 
@@ -1259,25 +1500,46 @@ class LineScanTab(_PlotTab):
         self.range_z_e = self._entry(2, "Range Z (µm)", self.cfg.get("range_z", 20))
         self.pixels_e = self._entry(3, "Number of pixels", self.cfg.get("pixels", 50))
         self.time_e = self._entry(4, "Time (s)", self.cfg.get("time", 1))
+        # Detector (Kendall, 2026-12-21): as the Image scan's, so a peak can be
+        # found on the same signal the image was taken with. "Optimize
+        # Position" on the Image scan tab sets it to that image's detector.
+        # Remembered in LINE_STATE_FILE.
+        self.detector_combo = None
+        self.detector = None  # None = photon counter, else one of engine.photodiodes
+        saved = statefiles.load(LINE_STATE_FILE).get("detector")
+        self.detector = next((p for p in engine.photodiodes if p["name"] == saved), None)
+        if engine.photodiodes:
+            names = [ImageScanTab._counter_label(engine)] + [ImageScanTab._pd_choice(p) for p in engine.photodiodes]
+            self._detector_names = names
+            ttk.Label(self.left, text="Detector").grid(row=5, column=0, sticky="w", pady=2)
+            self.detector_var = tk.StringVar(value=ImageScanTab._pd_choice(self.detector) if self.detector
+                                             else names[0])
+            self.detector_combo = ttk.Combobox(self.left, textvariable=self.detector_var, values=names,
+                                               state="readonly", width=max(len(n) for n in names) - 2)
+            self.detector_combo.grid(row=5, column=1, sticky="w", padx=(6, 0), pady=2)
+            self.detector_combo.bind("<<ComboboxSelected>>", lambda _e: self._picked(self.detector_var.get()))
+            ToolTip(self.detector_combo, "What X, Y and Z optimization record: the photon counter (counts/s), "
+                    "or a photodiode behind the flip mirrors on the DAQ (volts, one hardware-timed DAQ job per "
+                    "scan). The plots show the scans of the chosen detector only.")
         btns = ttk.Frame(self.left)
-        btns.grid(row=5, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        btns.grid(row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
         self.opt_btns = []
         for axis in ("x", "y", "z"):
             b = tk.Button(btns, text=f"Optimize {axis.upper()}", width=10, command=lambda a=axis: self.optimize(a))
             b.pack(side="left", padx=1)
             self.opt_btns.append(b)
         ttk.Button(self.left, text="Reset plots", command=self.clear_plots).grid(
-            row=6, column=0, columnspan=2, sticky="w", pady=(6, 0))
-        self._heading(7, "Confocal image")
+            row=7, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        self._heading(8, "Confocal image")
         # The newest image scan, zoomed on the "Go to position" point, or the whole scan.
         self.zoom_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(self.left, text="Zoom on the go-to point", variable=self.zoom_var,
-                        command=self.redraw).grid(row=8, column=0, columnspan=2, sticky="w")
+                        command=self.redraw).grid(row=9, column=0, columnspan=2, sticky="w")
         self.drift_var = tk.StringVar(value="")
         ttk.Label(self.left, textvariable=self.drift_var, justify="left",
-                  wraplength=int(230 * scale)).grid(row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
+                  wraplength=int(230 * scale)).grid(row=10, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.status = ScanProgress(self.left, engine.hub, "XYZ Optimization", scale)
-        self.status.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        self.status.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(10, 0))
         self.status.finish()
         # Where the confocal image goes: "below" the X | Y | Z plots, or "left"
         # in this settings column (profile scan: line: image_place).
@@ -1289,7 +1551,7 @@ class LineScanTab(_PlotTab):
             self.fig2 = Figure(figsize=(236 / 96, 222 / 96), dpi=96 * scale)
             self.canvas2 = FigureCanvasTkAgg(self.fig2, master=self.left)
             self.canvas2.get_tk_widget().configure(width=int(236 * scale), height=int(222 * scale))
-            self.canvas2.get_tk_widget().grid(row=11, column=0, columnspan=2, sticky="w", pady=(8, 0))
+            self.canvas2.get_tk_widget().grid(row=12, column=0, columnspan=2, sticky="w", pady=(8, 0))
             self.canvas2.mpl_connect("button_press_event", self._on_click)
         self._lock_left_width()
         self.trail = []  # (x, y) positions since the last go-to, drawn on the image
@@ -1325,7 +1587,44 @@ class LineScanTab(_PlotTab):
                 self.redraw()
         self.frame.after(500, self._watch_position)
 
+    # -- detector -------------------------------------------------------------
+    def unit(self):
+        """Units of the chosen detector's scans: "cts/s" or "V"."""
+        return "V" if self.detector is not None else "cts/s"
+
+    def _picked(self, label):
+        """Detector picked in the dropdown: use it and move the flip mirrors to it."""
+        pd = next((p for p in self.engine.photodiodes if ImageScanTab._pd_choice(p) == label), None)
+        self.set_detector(pd)
+        flippers = getattr(self.engine.hub, "flippers", None)
+        if flippers is not None and self.engine.busy == "":
+            flippers.move_to(self.engine.mirror_mode(pd))
+
+    def set_detector(self, pd):
+        """Pick the detector (None = photon counter); the plots show its scans
+        only. Moves no mirror (main.py calls it when the mirrors moved)."""
+        if self.engine.busy.startswith("Optimizing"):
+            if self.detector_combo is not None:
+                self.detector_var.set(ImageScanTab._pd_choice(self.detector) if self.detector
+                                      else self._detector_names[0])
+            return
+        if pd is not None:
+            pd = next((p for p in self.engine.photodiodes if p["name"] == pd.get("name")), None)
+        self.detector = pd
+        if self.detector_combo is not None:
+            self.detector_var.set(ImageScanTab._pd_choice(pd) if pd else self._detector_names[0])
+        if statefiles.load(LINE_STATE_FILE).get("detector") != (pd["name"] if pd else None):
+            statefiles.update(LINE_STATE_FILE, {"detector": pd["name"] if pd else None}, what="XYZ detector")
+            self.redraw()
+
+    def _drawn(self):
+        """The scans of the chosen detector (the plots share one intensity scale)."""
+        u = self.unit()
+        return [sc for sc in self.scans if sc.get("unit", "cts/s") == u]
+
     def _set_running(self, running):
+        if self.detector_combo is not None:
+            self.detector_combo.configure(state="disabled" if running else "readonly")
         for b in self.opt_btns:
             b.configure(state="disabled" if running else "normal")
         self.save_btn.configure(state="disabled" if (running or self.shown is None) else "normal")
@@ -1343,10 +1642,12 @@ class LineScanTab(_PlotTab):
         except ValueError as e:
             self.status.set(str(e))
             return
-        if not self.engine.acquire(f"Optimizing {axis.upper()}.", lambda: self._begin(axis, rng, n, t)):
-            self.status.set(f"Busy: {self.engine.busy}")
+        pd = self.detector
+        if not self.engine.acquire(f"Optimizing {axis.upper()}.", lambda: self._begin(axis, rng, n, t, pd),
+                                   photodiode=pd):
+            self.status.set(f"Busy: {self.engine.busy_reason(pd)}")
 
-    def _begin(self, axis, rng, n, t):
+    def _begin(self, axis, rng, n, t, pd=None):
         start = self.engine.position(axis)
         note = "" if start is not None else f" ({axis.upper()} not set yet, using 0)"
         start = start or 0.0
@@ -1359,7 +1660,10 @@ class LineScanTab(_PlotTab):
                 "time_per_pixel": t / n, "start_position_vector": pos, "start_position_axis": start,
                 "final_position_axis": None, "min_position": mn, "max_position": mx,
                 "data_x": np.linspace(mn, mx, n), "data_y": np.full(n, np.nan),
-                "title": f"Line {sid}  {ts.strftime('%H:%M:%S')}  {axis.upper()} {rng:g} µm, {n} px, {t:g} s"}
+                "photodiode": dict(pd) if pd else None, "unit": "V" if pd else "cts/s",
+                "detector": pd["name"] if pd else counters.detector_name(self.engine.counter_cfg),
+                "title": f"Line {sid}  {ts.strftime('%H:%M:%S')}  {axis.upper()} {rng:g} µm, {n} px, {t:g} s"
+                         + (f", {pd['name']}" if pd else "")}
         self._add_scan(scan)
         self._set_running(True)
         if note:
@@ -1367,6 +1671,13 @@ class LineScanTab(_PlotTab):
         self.status.timed(f"Scanning {axis.upper()}", t)
 
         def job():
+            if pd is not None:  # one hardware-timed DAQ job (scan_photodiode.py)
+                from qt3utils.applications.qt3microscope.panels import scan_photodiode
+                positioner = self.engine.positioner(axis)
+                positions = np.linspace(mn, mx, n)
+                positioner.go_to_position(position=float(positions[0]))
+                time.sleep(float(self.engine.cfg.get("inter_scan_settle_time", 0.01)))
+                return scan_photodiode.photodiode_row(positioner, positions, t / n, pd["device"], pd["channel"])
             c = self.engine.ctrl()
             return c.scan_axis(axis=axis, start=mn, stop=mx, n_pixels=n, scan_time=t)
 
@@ -1377,17 +1688,24 @@ class LineScanTab(_PlotTab):
             return
         if not ok:
             self._end(f"DAQ error: {result}")
+            if scan.get("photodiode"):
+                return
             try:  # make sure the counter is released
                 self.engine.submit("scan stop", lambda: self.engine.ctrl().stop(), lambda ok, res: None)
             except Exception:
                 pass
             return
-        scan["data_y"] = np.asarray(result, dtype=float) / scan["time_per_pixel"]
-        if not counters.warn_if_no_counts(self.frame, scan["data_y"], self.engine.counter_cfg,
-                                          f"{scan['axis'].upper()} scan"):
-            counters.clear_no_counts_warning(scan["data_y"])
-        counters.check_latched(self.frame, scan["data_y"], self.engine.counter_cfg,
-                               f"{scan['axis'].upper()} optimization")
+        pd = scan.get("photodiode")
+        if pd:  # mean volts per pixel
+            scan["data_y"] = np.asarray(result, dtype=float)
+            counters.warn_if_saturated(self.frame, scan["data_y"], pd, f"{scan['axis'].upper()} optimization")
+        else:
+            scan["data_y"] = np.asarray(result, dtype=float) / scan["time_per_pixel"]
+            if not counters.warn_if_no_counts(self.frame, scan["data_y"], self.engine.counter_cfg,
+                                              f"{scan['axis'].upper()} scan"):
+                counters.clear_no_counts_warning(scan["data_y"])
+            counters.check_latched(self.frame, scan["data_y"], self.engine.counter_cfg,
+                                   f"{scan['axis'].upper()} optimization")
         info = {}
         final, fitted = gaussian_peak(scan["data_x"], scan["data_y"], scan["start_position_axis"],
                                       scan["min_position"], scan["max_position"], info)
@@ -1457,10 +1775,11 @@ class LineScanTab(_PlotTab):
             ax.grid(alpha=0.3)
             ax.set_xlabel(f"{name} position (µm)", fontsize=FONT)
             if name in label_left:
-                ax.set_ylabel("Intensity (cts/s)", fontsize=FONT)
+                ax.set_ylabel(f"Photodiode {self.detector['name']} (V)" if self.detector is not None
+                              else "Intensity (cts/s)", fontsize=FONT)
             else:  # same intensity scale on all three: labels only on the left plot
                 ax.tick_params(labelleft=False)
-            scans = [sc for sc in self.scans if sc["axis"] == name]
+            scans = [sc for sc in self._drawn() if sc["axis"] == name]
             if not scans:
                 ax.text(0.5, 0.5, f"Optimize {name.upper()}", ha="center", va="center",
                         transform=ax.transAxes, color=C.faint, fontsize=FONT + 1)
@@ -1489,7 +1808,7 @@ class LineScanTab(_PlotTab):
             ax.set_title("  ".join(f"{o} {vec[AXIS_INDEX[o]]:.2f}" for o in others) + " µm",
                          fontsize=FONT, color=colors[(len(scans) - 1) % len(colors)], pad=3)
         # One intensity scale for X, Y and Z so peak heights can be compared across.
-        data = [sc["data_y"] for sc in self.scans if not np.all(np.isnan(sc["data_y"]))]
+        data = [sc["data_y"] for sc in self._drawn() if not np.all(np.isnan(sc["data_y"]))]
         if data:
             lo = min(0.0, float(min(np.nanmin(d) for d in data)))
             hi = float(max(np.nanmax(d) for d in data))
@@ -1718,9 +2037,14 @@ class LineScanTab(_PlotTab):
                                          ("max_position", s["max_position"], um)):
                     ds = df.create_dataset(f"scan_settings/{key}", data=data)
                     ds.attrs["units"] = units
-                for key, data, units in (("positions", s["data_x"], um),
-                                         ("count_rates", s["data_y"], "Counts per second"),
-                                         ("counts", s["data_y"] * s["time_per_pixel"], "Counts")):
+                ds = df.create_dataset("scan_settings/detector", data=s.get("detector", ""))
+                ds.attrs["units"] = "None"
+                if s.get("photodiode"):
+                    values = (("voltages", s["data_y"], "Volts"),)
+                else:
+                    values = (("count_rates", s["data_y"], "Counts per second"),
+                              ("counts", s["data_y"] * s["time_per_pixel"], "Counts"))
+                for key, data, units in (("positions", s["data_x"], um), *values):
                     ds = df.create_dataset(f"data/{key}", data=data)
                     ds.attrs["units"] = units
             self.msg_var.set(f"Saved {stem} in {folder}")

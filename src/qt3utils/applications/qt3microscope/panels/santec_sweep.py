@@ -561,6 +561,12 @@ class SantecSweepTab:
                 self.msg.set("With the SNSPD, each point needs at least 10 ms: lower the speed or the points.",
                              "warning")
                 return
+        # A mirror-path photodiode moves the flip mirrors: not while a scan
+        # (photon counter or photodiode image scan) needs them where they are.
+        if (self.engine is not None and self.engine.busy
+                and any(d.get("path") for d in self.detectors if d["name"] in channels)):
+            self.msg.set(f"The flip mirrors are in use: {self.engine.busy}", "warning")
+            return
         if self.detectors:  # the sweep streams every photodiode (Col and Exc)
             from qt3utils.applications.qt3microscope.hub import ANALOG_IN
             self._ai_claim = self.hub.claim("A Santec sweep is running.", ANALOG_IN)

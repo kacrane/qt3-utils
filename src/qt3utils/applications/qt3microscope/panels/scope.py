@@ -196,7 +196,48 @@ class ScopePanel:
             self.signal_var.set(self.pd["label"] if self.pd else self._counter_choice())
             return
         label = self.signal_var.get()
-        self.pd = next((p for p in self.photodiodes if p["label"] == label), None)
+        self._set_signal(next((p for p in self.photodiodes if p["label"] == label), None))
+        # Picking a signal moves the flip mirrors to it (Kendall, 2026-12-21).
+        flippers = getattr(self.hub, "flippers", None)
+        if flippers is not None and not self.hub.blocked():
+            flippers.move_to((self.pd or {}).get("path") or "counter")
+
+    def follow_mirrors(self, pd, restart=False):
+        """The flip mirrors now send the light to pd (None = the photon
+        counter): show that as the Signal. A running trace restarts on the
+        new signal (its old trace is cleared, as Reset does). restart: start
+        afterwards even if stopped (after a photodiode scan that paused it)."""
+        if self.signal_combo is None or self._closing:
+            return
+        if pd is not None:
+            pd = next((p for p in self.photodiodes if p["name"] == pd.get("name")), None)
+            if pd is None:
+                return
+        same = (self.pd or {}).get("name") == (pd or {}).get("name")
+        if same:
+            if restart and not self.running and not self._job_out:
+                self.start(_mirrors_ready=True)
+            return
+        was = self.running or restart
+
+        def switch():
+            self.reset()
+            self._set_signal(pd)
+            self.msg_var.set(f"Signal follows the flip mirrors: {pd['name'] if pd else self._counter_choice()}")
+            if was:
+                self.start(_mirrors_ready=True)
+
+        if self.running or self._job_out:
+            self.running = False
+            self._after_stop = switch
+            if not self._job_out:
+                self._next_chunk()
+        else:
+            switch()
+
+    def _set_signal(self, pd):
+        self.pd = pd
+        self.signal_var.set(pd["label"] if pd else self._counter_choice())
         statefiles.update(STATE_FILE, {"signal": self.pd["name"] if self.pd else None}, what="scope signal")
         self.raw_check.configure(state="disabled" if self.pd else "normal")
         self._show_signal_names()
@@ -394,6 +435,7 @@ class ScopePanel:
         self.worker = self.hub.worker("daq") if self.pd is not None else self.counter_worker
         self.running = True
         self._zero_checked = False  # warn if the first read is 0 counts
+        self._sat_warned = False  # photodiode: "saturated" window once per Start
         self._set_buttons(start=False, pause=True, reset=False, save=False, settings=False)
         self.msg_var.set("Starting...")
         self._job_out = True
@@ -526,13 +568,16 @@ class ScopePanel:
             if not (first and counters.warn_if_no_counts(self.plot_frame, ys, self.cfg, "scope run")):
                 counters.clear_no_counts_warning(ys)
             counters.check_latched(self.plot_frame, ys, self.cfg, "scope run")
+        saturated = bool(ys) and self.pd is not None and counters.saturated_count(ys, self.pd) > 0
+        if saturated and not self._sat_warned:
+            self._sat_warned = counters.warn_if_saturated(self.plot_frame, ys, self.pd, "scope run")
         self.data_x.extend(xs)
         self.data_y.extend(ys)
         if ys:
             text = self._format(ys[-1])
             self.rate_lbl.configure(text=text)
             self.section.set_summary(text)
-            self.set_status(self._format(ys[-1], short=True), GREEN)
+            self.set_status(self._format(ys[-1], short=True), RED if saturated else GREEN)
         self._update_plot()
         if len(self.data_x) > MAX_ALLOWED_SAMPLES:
             self.running = False

@@ -710,6 +710,7 @@ class MicroscopeWindow:
         self._attach_santec_sweep_tab(hw)
         self._attach_camera_tab(hw)
         self._attach_auto_mirrors()
+        self._attach_detector_follow()
         self._attach_snspd_temperature(hw)
         for key, chip in self.chips.items():
             chip.on_click(lambda k=key: self.go_to(k))
@@ -729,20 +730,24 @@ class MicroscopeWindow:
 
     @staticmethod
     def _photodiodes(hw):
-        """The profile's photodiodes (power: and santec_sweep: detectors), once
-        per DAQ input, for the scope's Signal dropdown."""
+        """The profile's photodiodes behind the flip mirrors (power: and
+        santec_sweep: detectors with path: set, TQLM: PDA10CS2), once per DAQ
+        input, for the scope's Signal and the scans' Detector dropdowns. The
+        excitation photodiodes (PDA50B2, PDA100A2) are left out: Power at
+        objective already shows them (Kendall, 2026-12-21)."""
         found, seen = [], set()
         for key in ("power", "santec_sweep"):
             sec = hw.get(key) or {}
             for d in sec.get("detectors") or []:
-                if not isinstance(d, dict) or not d.get("channel"):
+                if not isinstance(d, dict) or not d.get("channel") or not d.get("path"):
                     continue
                 where = (sec.get("device", "Dev1"), d["channel"])
                 if where in seen:
                     continue
                 seen.add(where)
                 found.append({"name": d["name"], "label": d.get("label") or d["name"],
-                              "device": where[0], "channel": where[1], "path": d.get("path")})
+                              "device": where[0], "channel": where[1], "path": d.get("path"),
+                              "saturation_v": d.get("saturation_v")})
         return found
 
     def _build_laser(self, section, hw):
@@ -839,6 +844,44 @@ class MicroscopeWindow:
         # Not at launch: the mirrors come back as they were left.
         self.window.after(1500, lambda: setattr(self, "_auto_ready", True))
 
+    def _attach_detector_follow(self):
+        """The Image scan and XYZ Optimization Detector and the scope's Signal
+        follow the flip mirrors (Kendall, 2026-12-21): mirrors on a
+        photodiode's path (e.g. the Laser - Photodiode preset) pick that
+        photodiode, mirrors on the photon counter's path pick the counter.
+        Other positions (camera, spectrometer, custom) change nothing. Not
+        while a scan runs (it moved the mirrors itself)."""
+        fp = self.panels.get("flippers")
+        engine = getattr(self, "scan_engine", None)
+        scope = self.panels.get("scope")
+        photodiodes = [p for p in (engine.photodiodes if engine is not None else []) if p.get("path")]
+        if fp is None or not photodiodes:
+            return
+        last = {"path": None}
+
+        def on_path(path):
+            if path == last["path"]:
+                return
+            last["path"] = path
+            if path is None:
+                return
+            if path == "counter":
+                pd = None
+            else:
+                pd = next((p for p in photodiodes if p["path"] == path), None)
+                if pd is None:
+                    return
+            if engine is not None and engine.busy:
+                return
+            for tab in (getattr(self, "image_tab", None), getattr(self, "line_tab", None)):
+                if tab is not None and hasattr(tab, "set_detector"):
+                    tab.set_detector(pd)
+            if scope is not None and hasattr(scope, "follow_mirrors") and not self.hub.blocked():
+                scope.follow_mirrors(pd)
+
+        fp.path_listeners.append(on_path)
+        on_path(fp.detector_path())
+
     def _current_tab_name(self):
         try:
             current = self.tabs.select()
@@ -857,7 +900,16 @@ class MicroscopeWindow:
                 fp.msg_var.set(f"Mirrors left on the counter: {engine.busy}")
                 return
             fp.auto_switch("camera")
+        elif name == "Image scan" and getattr(self, "scan_engine", None) is not None:
+            # The Image scan's detector: the photon counter, or a photodiode's path.
+            engine = self.scan_engine
+            if engine.busy:
+                return  # a scan already put the mirrors where it needs them
+            fp.auto_switch(engine.mirror_mode(engine.image_detector))
         elif name in self.COUNTER_TABS:
+            engine = getattr(self, "scan_engine", None)
+            if engine is not None and engine.busy:
+                return  # e.g. a photodiode image scan: leave its mirrors alone
             fp.auto_switch("counter")
 
     def _auto_mirrors_text(self):
@@ -912,8 +964,10 @@ class MicroscopeWindow:
             if stage is None or len(stage.axes) < 3:
                 raise RuntimeError("the scan tabs need the Stage (piezos) section with X, Y and Z axes")
             from qt3utils.applications.qt3microscope.panels.scan import ImageScanTab, LineScanTab, ScanEngine
+            # Photodiodes behind the flip mirrors (path: set) can read image
+            # scans too (Image settings > Detector; TQLM: PDA10CS2).
             self.scan_engine = ScanEngine(self.hub, stage, self.panels.get("scope"),
-                                          hw["scan"], hw.get("scope"))
+                                          hw["scan"], hw.get("scope"), photodiodes=self._photodiodes(hw))
         except Exception as e:
             logger.exception("scan tabs failed to start")
             for name in wanted:
@@ -931,7 +985,16 @@ class MicroscopeWindow:
                 logger.exception("%s tab failed to start", name)
                 self._tab_failed(name, e)
         if hasattr(self, "image_tab") and line_name in self.tab_pages:
-            self.image_tab.on_optimize = lambda: self.tabs.select(self.tab_pages[line_name])
+            def optimize():
+                # XYZ Optimization uses the detector of the image on the left
+                # (the newest scan if none is picked), so the peak is found on
+                # the same signal (Kendall, 2026-12-21).
+                scan = self.image_tab.shown or (self.image_tab.scans[-1] if self.image_tab.scans else None)
+                line_tab = getattr(self, "line_tab", None)
+                if scan is not None and line_tab is not None:
+                    line_tab.set_detector(scan.get("photodiode"))
+                self.tabs.select(self.tab_pages[line_name])
+            self.image_tab.on_optimize = optimize
 
     def _attach_santec_sweep_tab(self, hw):
         """Santec sweep tab (simplified from qt3santec's Sweeps, 2026-12-14): needs

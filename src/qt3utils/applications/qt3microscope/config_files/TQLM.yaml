@@ -99,7 +99,10 @@ QT3MICROSCOPE:
         # path: photodiode = behind the flip mirrors, on the same path as the
         # SNSPD, so only one of the two can be recorded (Kendall, 2026-12-14),
         # and Start moves the mirrors there when automatic mirrors are on.
-        - {name: PDA10CS2, channel: ai1, label: "PDA10CS2 (mirror path)", path: photodiode}
+        # It is also the Image scan / XYZ Optimization Detector and a scope Signal.
+        # saturation_v: readings at or above it open a "saturated" warning
+        # (the PDA10CS2 tops out near 10 V into the DAQ input).
+        - {name: PDA10CS2, channel: ai1, label: "PDA10CS2 (mirror path)", path: photodiode, saturation_v: 9.5}
         - {name: PDA50B2, channel: ai2, label: "PDA50B2 (laser power)", reference: true}
     # Snapshots go to the first reachable snapshot_dirs entry (default: the
     # M drive, M:\qt3microscope_camera or \\host-m.coral.uw.edu\mhome\...),

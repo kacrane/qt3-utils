@@ -87,11 +87,15 @@ class Profiles(unittest.TestCase):
 
     @unittest.skipUnless(_paths.have("tkinter"), "needs tkinter")
     def test_scope_photodiodes(self):
-        """The scope's Signal dropdown: every photodiode once, with a unique label."""
+        """The scope's Signal and the scans' Detector dropdowns: every photodiode
+        behind the flip mirrors (path: set) once, with a unique label. The
+        excitation photodiodes are left out (Power at objective shows them)."""
         from qt3utils.applications.qt3microscope.main import MicroscopeWindow
         for name, p in profiles().items():
             pds = MicroscopeWindow._photodiodes(p.get("hardware") or {})
-            self.assertTrue(pds, name)
+            if name.startswith("TQLM"):
+                self.assertEqual([d["name"] for d in pds], ["PDA10CS2"], name)
+            self.assertTrue(all(d["path"] for d in pds), name)
             self.assertEqual(len({d["label"] for d in pds}), len(pds), name)
             self.assertEqual(len({(d["device"], d["channel"]) for d in pds}), len(pds), name)
 

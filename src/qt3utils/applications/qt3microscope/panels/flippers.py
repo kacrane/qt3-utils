@@ -110,6 +110,10 @@ class FlippersPanel:
         self._raw_flippers = list(cfg.get("flippers") or [])
         self._build(section.body)
         self._update_states()
+        # Called with detector_path() whenever the mirror levels are shown anew
+        # (after any button, preset or automatic move, and on connect): the
+        # scans' Detector and the scope's Signal follow the mirrors (main.py).
+        self.path_listeners = []
         hub.flippers = self  # other panels (power) ask for mirror positions
         hub.on_close(self.close)
         if cfg.get("auto_connect", True):
@@ -268,6 +272,12 @@ class FlippersPanel:
                               activebackground=color, activeforeground="white")
         active = self._show_active_preset(levels)
         if self._connected():
+            path = self.detector_path()
+            for fn in list(self.path_listeners):
+                try:
+                    fn(path)
+                except Exception:
+                    logger.exception("flipper path listener failed")
             # The chip and the section header name the preset the mirrors are
             # in now (the highlighted button), whatever put them there: a
             # preset button, an automatic switch or toggles. "custom" if none.
@@ -366,21 +376,42 @@ class FlippersPanel:
     def auto_enabled(self):
         return bool(self._auto_on())
 
-    def auto_switch(self, mode, then=None, label=None):
+    def detector_path(self):
+        """Which detector the mirrors send the light to now: an automatic mode
+        other than "camera" (e.g. "photodiode", "counter") whose mirrors all
+        match, or None (camera, spectrometer, custom, not connected)."""
+        if not self._connected():
+            return None
+        levels = self.controller.levels
+        for mode, targets in self.auto_targets.items():
+            if mode == "camera" or not targets:
+                continue
+            if all(i < len(levels) and levels[i] is not None and bool(levels[i]) == bool(v)
+                   for i, v in targets.items()):
+                return mode
+        return None
+
+    def move_to(self, mode, then=None, label=None):
+        """Put the mirrors in an automatic mode's position whether or not
+        automatic mirrors are on: for an explicit choice, e.g. picking the
+        PDA10CS2 as a Detector (Kendall, 2026-12-21)."""
+        self.auto_switch(mode, then, label, force=True)
+
+    def auto_switch(self, mode, then=None, label=None, force=False):
         """Put the mirrors in the "camera" or "counter" position if automatic
         switching is on, then call then() (after the mirrors have settled).
         Only the mirrors listed for that mode move, so the excitation choice
         stays as it is. then() runs whatever happens, so a scan never hangs."""
         then = then or (lambda: None)
         targets = self.auto_targets.get(mode)
-        if not targets or not self.auto_enabled() or not self._connected() or self._closing:
+        if not targets or not (force or self.auto_enabled()) or not self._connected() or self._closing:
             if mode == "counter" and self.white_light_in() and not self._closing:
                 self.msg_var.set("White light is in: the lasers are blocked "
                                  "(flip it out, or turn on automatic mirrors in File > Preferences).")
             then()
             return
         if self._busy:  # a button press is still going: try again shortly
-            self.section.after(150, lambda: self.auto_switch(mode, then, label))
+            self.section.after(150, lambda: self.auto_switch(mode, then, label, force))
             return
         current = self.controller.levels
         updates = {i: v for i, v in targets.items() if current[i] != v}
