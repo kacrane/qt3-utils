@@ -99,6 +99,8 @@ class CriticalCurrentTab:
         self.ax_ic = self.fig.add_subplot(1, 2, 2)
         self.canvas = FigureCanvasTkAgg(self.fig, master=plots)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
+        self.canvas.mpl_connect("motion_notify_event", self._on_motion)
+        self.canvas.mpl_connect("figure_leave_event", self._hide_hover)
         self._draw()
 
         scan = ttk.LabelFrame(body, text="IV scan", padding=(8, 4, 8, 6))
@@ -151,6 +153,11 @@ class CriticalCurrentTab:
             self.msg.set(text, level)  # also to the Log
 
     def _draw(self):
+        from qt3utils.applications.qt3microscope.panels.snspd_fit import counts_half_max, critical_current
+        fit = critical_current(self.iv, self.ic)
+        half = counts_half_max(self.ic, fit["ic"])
+        self.fit = fit
+        self._series = {}
         for ax, pts, title, ylabel in ((self.ax_iv, self.iv, "Critical current check", "Mon. (V)"),
                                        (self.ax_ic, self.ic, "Counts vs. bias current", "Counts")):
             ax.clear()
@@ -160,12 +167,65 @@ class CriticalCurrentTab:
             ax.tick_params(labelsize=8)
             ax.grid(True, alpha=0.3)
             if pts:
-                xs, ys = zip(*pts)
+                xs, ys = zip(*sorted(pts))
                 ax.plot(xs, ys, ".-", color="deeppink", ms=3, lw=1)
+                self._series[ax] = (xs, ys, ylabel)
             bias = self.panel.bias
             if bias is not None:
                 ax.axvline(bias, color="gray", lw=0.8, ls="--")
+            # The critical current, the same on both plots.
+            if fit["ic"] is not None:
+                ax.axvline(fit["ic"], color="#2e9dff", lw=1.6)
+                ax.text(0.02, 0.96, f"Ic = {fit['ic']:.2f} ± {fit['err']:.2f} µA", transform=ax.transAxes,
+                        ha="left", va="top", fontsize=11, fontweight="bold", color="#2e9dff",
+                        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#2e9dff", alpha=0.85))
+            elif fit["max_bias"] is not None:
+                ax.text(0.02, 0.96, f"Ic > {fit['max_bias']:.2f} µA (no switch in this scan)",
+                        transform=ax.transAxes, ha="left", va="top", fontsize=10, fontweight="bold",
+                        color="#e08a00", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#e08a00", alpha=0.85))
+            if ax is self.ax_ic and half is not None:
+                ax.axvline(half, color="#2e9d3a", lw=1.0, ls=":")
+                ax.text(0.02, 0.84, f"half plateau {half:.2f} µA", transform=ax.transAxes, ha="left",
+                        va="top", fontsize=9, color="#2e9d3a")
+        # Hover: a line at the cursor on both plots and its bias value.
+        self._hover = []
+        for ax in (self.ax_iv, self.ax_ic):
+            lim = ax.get_xlim()
+            line = ax.axvline(lim[0], color="#888888", lw=0.8, visible=False)
+            ax.set_xlim(lim)  # the hidden line must not widen the axis
+            label = ax.text(0.98, 0.04, "", transform=ax.transAxes, ha="right", va="bottom", fontsize=9,
+                            visible=False, bbox=dict(boxstyle="round,pad=0.2", fc="#ffffe0", ec="#888888"))
+            self._hover.append((ax, line, label))
         self.fig.tight_layout()
+        self.canvas.draw_idle()
+
+    def _hide_hover(self, _event=None):
+        for _ax, line, label in getattr(self, "_hover", []):
+            line.set_visible(False)
+            label.set_visible(False)
+        self.canvas.draw_idle()
+
+    def _on_motion(self, event):
+        hov = getattr(self, "_hover", [])
+        if not hov:
+            return
+        x = event.xdata if event.inaxes in (self.ax_iv, self.ax_ic) else None
+        for ax, line, label in hov:
+            if x is None:
+                line.set_visible(False)
+                label.set_visible(False)
+                continue
+            line.set_xdata([x, x])
+            line.set_visible(True)
+            text = f"{x:.2f} µA"
+            series = self._series.get(ax)
+            if series:
+                xs, ys, name = series
+                j = min(range(len(xs)), key=lambda k: abs(xs[k] - x))
+                unit = " V" if "V" in name else ""
+                text += f"\nnearest {xs[j]:.2f} µA: {ys[j]:.4g}{unit}"
+            label.set_text(text)
+            label.set_visible(True)
         self.canvas.draw_idle()
 
     # -- driver -------------------------------------------------------------------
@@ -468,6 +528,11 @@ class CriticalCurrentTab:
         with open(path, "w", newline="", encoding="utf-8") as f:
             w = csv.writer(f)
             w.writerow([f"# SNSPD channel {self.ch}, driver {self.host}, saved {time.strftime('%Y-%m-%d %H:%M:%S')}"])
+            fit = getattr(self, "fit", None) or {}
+            if fit.get("ic") is not None:
+                w.writerow([f"# critical current {fit['ic']:.3f} +/- {fit['err']:.3f} uA (from the {fit['how']})"])
+            elif fit.get("max_bias") is not None:
+                w.writerow([f"# no switch up to {fit['max_bias']:.3f} uA"])
             w.writerow(["bias_uA", "monitor_V", "counts"])
             for b in sorted(rows):
                 w.writerow(rows[b])

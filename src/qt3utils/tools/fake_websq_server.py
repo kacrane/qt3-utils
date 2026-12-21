@@ -257,8 +257,9 @@ class FakeWebSQ:
         for i in range(8):
             ic_ua = self.critical_ua[i]
             iv[f"v{i + 1}"] = 0.002 * b if b < ic_ua else 0.8 + 0.01 * b  # jumps at the critical current
-            dark = 50.0 * float(np.exp((b - ic_ua) / 1.5))
-            ic[f"y{i + 1}"] = 0.0 if b >= ic_ua else round(dark * self.period_ms / 1000.0, 1)
+            # counts rise to a plateau (as TQLM's channel 1, 2026-12-18), 0 once switched
+            rate = 6000.0 / (1.0 + float(np.exp(-(b - (ic_ua - 3.0)) / 0.8)))
+            ic[f"y{i + 1}"] = 0.0 if b >= ic_ua else round(rate * self.period_ms / 1000.0, 1)
         return iv, ic
 
     def _iv_scan(self):
