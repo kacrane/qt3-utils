@@ -72,6 +72,7 @@ class CriticalCurrentTab:
         self._dark_all = None  # the driver's dark count list (all channels)
         self._bias_before = None  # every channel's bias before an IV scan, put back after it
         self.found = None
+        self._zoomed = False   # x range from the count onset to Ic (Zoom button)
         self._build()
         self._load()
 
@@ -97,10 +98,26 @@ class CriticalCurrentTab:
         self.fig = Figure(figsize=(9, 3.4), dpi=96)
         self.ax_iv = self.fig.add_subplot(1, 2, 1)
         self.ax_ic = self.fig.add_subplot(1, 2, 2)
+        # The critical current, shared by both plots, under them (Kendall 2026-12-21).
+        ic_row = ttk.Frame(plots)
+        ic_row.pack(side="bottom", pady=(self.px(2), 0))
+        self.ic_label = tk.Label(ic_row, text="", font=("TkDefaultFont", 12, "bold"), bg=C.bg, fg=C.accent)
+        self.ic_label.pack(side="left")
+        self.range_label = tk.Label(ic_row, text="", font=("TkDefaultFont", 11, "bold"), bg=C.bg, fg=C.green)
+        self.range_label.pack(side="left", padx=(self.px(14), 0))
+        ToolTip(self.range_label, "Suggested bias (green band): from where the counts reach 90 % of their "
+                                  "plateau (or 85 % of Ic if they never level off) up to 95 % of Ic.")
+        self.zoom_btn = ttk.Button(ic_row, text="Zoom to Ic", command=self.toggle_zoom, state="disabled", width=11)
+        self.zoom_btn.pack(side="left", padx=(self.px(10), 0))
+        ToolTip(self.zoom_btn, "Show the bias range from where the counts start to rise up to the critical "
+                               "current (or the end of the scan), on both plots, and put that range in Start and "
+                               "Stop so it can be scanned again. Press again for the full range.\n"
+                               "Right-click a plot to set the bias anywhere on it.")
         self.canvas = FigureCanvasTkAgg(self.fig, master=plots)
         self.canvas.get_tk_widget().pack(fill="both", expand=True)
         self.canvas.mpl_connect("motion_notify_event", self._on_motion)
         self.canvas.mpl_connect("figure_leave_event", self._hide_hover)
+        self.canvas.mpl_connect("button_press_event", self._on_click)
         self._draw()
 
         scan = ttk.LabelFrame(body, text="IV scan", padding=(8, 4, 8, 6))
@@ -125,8 +142,10 @@ class CriticalCurrentTab:
         self.save_btn.grid(row=1, column=5)
         ToolTip(self.save_btn, f"Save channel {self.ch}'s scan as a CSV (bias, monitor voltage, counts).")
         ttk.Button(scan, text="Read last scan", command=self._load_history).grid(row=1, column=6, padx=(6, 0))
-        self.ic_btn = ttk.Button(scan, text="Set bias to Ic", command=self.use_ic, state="disabled")
-        self.ic_btn.grid(row=1, column=7, padx=(6, 0))
+        fit_row = ttk.Frame(scan)  # second row, so the scan row fits a narrow window
+        fit_row.grid(row=2, column=4, columnspan=5, sticky="w", padx=(6, 0), pady=(4, 0))
+        self.ic_btn = ttk.Button(fit_row, text="Set bias to Ic", command=self.use_ic, state="disabled")
+        self.ic_btn.pack(side="left")
         ToolTip(self.ic_btn, f"Set channel {self.ch}'s bias to the fitted critical current (needs a scan "
                              "that switched). Biasing right at Ic can latch the detector.")
 
@@ -157,10 +176,22 @@ class CriticalCurrentTab:
             self.msg.set(text, level)  # also to the Log
 
     def _draw(self):
-        from qt3utils.applications.qt3microscope.panels.snspd_fit import counts_half_max, critical_current
+        from qt3utils.applications.qt3microscope.panels.snspd_fit import (counts_shape, critical_current,
+                                                                          suggested_range, zoom_range)
         fit = critical_current(self.iv, self.ic)
-        half = counts_half_max(self.ic, fit["ic"])
-        self.fit = fit
+        shape = counts_shape(self.ic, fit["ic"])
+        self.fit, self.shape = fit, shape
+        good = suggested_range(fit, shape, self.panel.step or 0.05)
+        self.suggested = good
+        all_x = [p[0] for p in list(self.iv) + list(self.ic)]
+        zoom = zoom_range(fit, shape, min(all_x), max(all_x)) if all_x else None
+        self._zoom_range = zoom
+        self._full_range = (min(all_x), max(all_x)) if all_x else None
+        if hasattr(self, "zoom_btn"):
+            if zoom is None:
+                self._zoomed = False
+            self.zoom_btn.configure(state="normal" if zoom else "disabled",
+                                    text="Full range" if self._zoomed else "Zoom to Ic")
         if hasattr(self, "ic_btn"):
             ok = fit["ic"] is not None and not self.mode
             self.ic_btn.configure(state="normal" if ok else "disabled",
@@ -182,20 +213,32 @@ class CriticalCurrentTab:
             bias = self.panel.bias
             if bias is not None:
                 ax.axvline(bias, color="gray", lw=0.8, ls="--")
-            # The critical current, the same on both plots.
-            if fit["ic"] is not None:
+            if good is not None:
+                ax.axvspan(good[0], good[1], color=C.green, alpha=0.18, lw=0)
+            if fit["ic"] is not None:  # the line on both plots; the value is under them
                 ax.axvline(fit["ic"], color="#2e9dff", lw=1.6)
-                ax.text(0.02, 0.96, f"Ic = {fit['ic']:.2f} ± {fit['err']:.2f} µA", transform=ax.transAxes,
-                        ha="left", va="top", fontsize=11, fontweight="bold", color="#2e9dff",
-                        bbox=dict(boxstyle="round,pad=0.25", fc=C.plot_bg, ec="#2e9dff", alpha=0.9))
+            if ax is self.ax_ic and shape["onset"] is not None:
+                ax.axvline(shape["onset"], color=C.muted, lw=0.9, ls=":")
+                ax.text(shape["onset"], 0.5, f" onset {shape['onset']:.2f} µA", transform=ax.get_xaxis_transform(),
+                        rotation=90, ha="right", va="center", fontsize=8, color=C.muted)
+            if self._zoomed and zoom:
+                ax.set_xlim(zoom)
+                xs_ = self._series.get(ax)
+                if xs_:
+                    inside = [y for x, y in zip(xs_[0], xs_[1]) if zoom[0] <= x <= zoom[1]]
+                    if inside:
+                        lo, hi = min(inside), max(inside)
+                        pad = 0.06 * (hi - lo or 1.0)
+                        ax.set_ylim(lo - pad, hi + pad)
+        if hasattr(self, "ic_label"):
+            if fit["ic"] is not None:
+                self.ic_label.configure(text=f"Ic = {fit['ic']:.2f} ± {fit['err']:.2f} µA", fg="#2e9dff")
             elif fit["max_bias"] is not None:
-                ax.text(0.02, 0.96, f"Ic > {fit['max_bias']:.2f} µA (no switch in this scan)",
-                        transform=ax.transAxes, ha="left", va="top", fontsize=10, fontweight="bold",
-                        color="#e08a00", bbox=dict(boxstyle="round,pad=0.25", fc=C.plot_bg, ec="#e08a00", alpha=0.9))
-            if ax is self.ax_ic and half is not None:
-                ax.axvline(half, color="#2e9d3a", lw=1.0, ls=":")
-                ax.text(0.02, 0.84, f"half plateau {half:.2f} µA", transform=ax.transAxes, ha="left",
-                        va="top", fontsize=9, color="#2e9d3a")
+                self.ic_label.configure(text=f"Ic > {fit['max_bias']:.2f} µA (no switch in this scan)",
+                                        fg=C.orange)
+            else:
+                self.ic_label.configure(text="")
+            self.range_label.configure(text=f"Suggested bias {good[0]:.2f} to {good[1]:.2f} µA" if good else "")
         # Hover: a line at the cursor on both plots and its bias value.
         self._hover = []
         for ax in (self.ax_iv, self.ax_ic):
@@ -517,6 +560,39 @@ class CriticalCurrentTab:
         self._buttons()
         self._say(f"Searching for the bias that gives {dark:g} dark counts/s…")
         self.worker.submit("start SNSPD bias search", job, self._started_done)
+
+    def toggle_zoom(self):
+        """Zoom to Ic / Full range, and put that range in Start and Stop so it can be scanned again."""
+        self._zoomed = not self._zoomed
+        rng = self._zoom_range if self._zoomed else self._full_range
+        if rng and not self.mode:
+            step = self.panel.step or 0.05
+            lo = max(0.0, round(round(rng[0] / step) * step, 3))
+            hi = round(round(rng[1] / step) * step, 3)
+            self.vars["IVScanStart"].set(f"{lo:g}")
+            self.vars["IVScanEnd"].set(f"{hi:g}")
+        self._draw()
+
+    # -- right click on a plot: set the bias there --------------------------------
+    def _on_click(self, event):
+        if event.button != 3 or event.inaxes not in (self.ax_iv, self.ax_ic) or event.xdata is None:
+            return
+        step = self.panel.step or 0.05
+        ua = max(0.0, round(round(event.xdata / step) * step, 3))
+        menu = tk.Menu(self.canvas.get_tk_widget(), tearoff=0)
+        busy = bool(self.mode)
+        menu.add_command(label=f"Set bias to {ua:.2f} µA" + (" (wait for the scan)" if busy else ""),
+                         state="disabled" if busy else "normal", command=lambda: self._set_bias_at(ua))
+        try:
+            menu.tk_popup(self.win.winfo_pointerx(), self.win.winfo_pointery())
+        finally:
+            menu.grab_release()
+
+    def _set_bias_at(self, ua):
+        if self.mode:
+            return
+        self._say(f"Setting channel {self.ch} bias to {ua:.2f} µA (picked on the plot).")
+        self.panel.set_bias(ua, lambda ok, r: self._draw())
 
     def use_ic(self):
         fit = getattr(self, "fit", None) or {}

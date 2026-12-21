@@ -15,6 +15,14 @@ that is not, so it is good to half a scan step.
 counts_half_max() fits a logistic step to the counts below the critical
 current: the bias at half the plateau (where the detection efficiency
 curve turns over).
+
+counts_shape() works for both shapes of the counts curve: a weak signal
+that rises to a plateau, and a strong one that rises roughly exponentially
+right up to the switch with no plateau (Kendall 2026-12-21, driver manual).
+It gives the onset (where counts first rise 5 % of the way from the dark
+level to the top) and whether there is a plateau, so the half-plateau line
+is drawn only when it means something. The tab's Zoom button uses the onset
+and the critical current for the x range.
 """
 
 import math
@@ -107,3 +115,79 @@ def counts_half_max(ic_points, below=None):
     if not (x[0] <= x0 <= x[-1]) or a <= 0 or w <= 0:
         return None
     return float(x0)
+
+
+ONSET_FRAC = 0.05
+PLATEAU_FRAC = 0.9
+
+
+def _smooth(ys, k=5):
+    h = k // 2
+    return [_median(ys[max(0, i - h):i + h + 1]) for i in range(len(ys))]
+
+
+def _first_above(xs, ys, thr):
+    for i in range(len(ys)):
+        if all(y > thr for y in ys[i:i + SETTLE]):
+            return xs[i]
+    return None
+
+
+def counts_shape(ic_points, below=None):
+    """{'onset': µA or None, 'plateau': bool, 'x90': µA or None} for the counts
+    below `below` (the critical current)."""
+    out = {"onset": None, "plateau": False, "x90": None}
+    xs, ys = _sorted(ic_points or [])
+    if below is not None:
+        keep = [(x, y) for x, y in zip(xs, ys) if x < below]
+        xs, ys = [k[0] for k in keep], [k[1] for k in keep]
+    if len(xs) < 8:
+        return out
+    sm = _smooth(ys)
+    head = sm[:max(3, len(sm) // 10)]
+    base = _median(head)
+    noise = 1.4826 * _median([abs(y - base) for y in head])
+    level = sorted(sm)[int(0.9 * (len(sm) - 1))]  # the top, ignoring a spike just before the switch
+    if level - base <= 0:
+        return out
+    out["onset"] = _first_above(xs, sm, base + max(ONSET_FRAC * (level - base), 4.0 * noise))
+    x90 = _first_above(xs, sm, base + PLATEAU_FRAC * (level - base))
+    out["x90"] = x90
+    if out["onset"] is not None and x90 is not None:
+        end = xs[-1]
+        out["plateau"] = (end - x90) >= 0.3 * (end - out["onset"])
+    return out
+
+
+def zoom_range(fit, shape, data_lo=None, data_hi=None, margin=0.15):
+    """x limits from the onset to the critical current (or the scan's end), with a margin."""
+    lo = shape.get("onset")
+    hi = fit.get("ic") if fit.get("ic") is not None else fit.get("max_bias")
+    if lo is None or hi is None or hi <= lo:
+        return None
+    w = hi - lo
+    lo, hi = lo - margin * w, hi + margin * w
+    if data_lo is not None:
+        lo = max(lo, data_lo)
+    if data_hi is not None:
+        hi = min(hi, data_hi)
+    return (lo, hi) if hi > lo else None
+
+
+SUGGEST_TOP = 0.95     # stay this far below Ic, so noise or a little light does not latch it
+SUGGEST_LOW_NO_PLATEAU = 0.85
+
+
+def suggested_range(fit, shape, step=0.05):
+    """(low, high) µA of the suggested operating bias, or None without a switch.
+    High is 95 % of Ic. Low is where the counts reach 90 % of their plateau
+    (full efficiency) when there is a plateau before that, else 85 % of Ic
+    (a strong signal that rises right up to the switch)."""
+    ic = fit.get("ic")
+    if ic is None:
+        return None
+    hi = SUGGEST_TOP * ic
+    x90 = shape.get("x90")
+    lo = x90 if shape.get("plateau") and x90 is not None and x90 < hi else SUGGEST_LOW_NO_PLATEAU * ic
+    lo, hi = round(round(lo / step) * step, 3), round(round(hi / step) * step, 3)
+    return (lo, hi) if hi > lo else None
