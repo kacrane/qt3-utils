@@ -106,6 +106,24 @@ def set_bias(host, port, channel, microamps, timeout=3.0):
     return back
 
 
+def restore_bias(host, port, wanted, timeout=3.0):
+    """Put every channel back to the wanted list (after an IV scan, which
+    leaves the driver's bias at 0: TQLM 2026-12-18). One SetBiasCurrent per
+    channel that differs. Returns the bias list read back."""
+    now = request(host, port, "BiasCurrent", timeout)
+    if not isinstance(now, list):
+        raise RuntimeError(f"the driver did not give the bias currents ({now!r})")
+    cur = [float(b) for b in now]
+    for i, want in enumerate(wanted[:len(cur)]):
+        if abs(cur[i] - float(want)) > 0.005:
+            cur[i] = round(float(want), 3)
+            send(host, port, {"command": "SetBiasCurrent", "label": "BiasCurrent", "value": list(cur),
+                              "index": i}, timeout)
+            time.sleep(0.1)
+    time.sleep(0.2)
+    return request(host, port, "BiasCurrent", timeout)
+
+
 def set_value(host, port, label, value, timeout=2.0):
     """An IV page setting (IVScanStart, IVScanEnd, IVScanIncrement, DarkCountsAutoIV)."""
     return send(host, port, {"label": label, "value": value}, timeout)

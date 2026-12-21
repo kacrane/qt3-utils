@@ -148,6 +148,15 @@ def install():
         return
     _installed = True
     _open_file()
+    # A Windows console is cp1252: a character it lacks (→, ✓, …) must not
+    # raise inside a log handler that was given the real stream before this
+    # ran (UnicodeEncodeError in the Log, TQLM 2026-12-18).
+    for stream in {id(s): s for s in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+                   if s is not None}.values():
+        try:
+            stream.reconfigure(errors="replace")
+        except (AttributeError, ValueError):
+            pass
     sys.stdout = _Tee("stdout", sys.stdout)
     sys.stderr = _Tee("stderr", sys.stderr)
 

@@ -70,6 +70,7 @@ class CriticalCurrentTab:
         self._poll_job = None
         self._closed = False
         self._dark_all = None  # the driver's dark count list (all channels)
+        self._bias_before = None  # every channel's bias before an IV scan, put back after it
         self.found = None
         self._build()
         self._load()
@@ -279,6 +280,10 @@ class CriticalCurrentTab:
         from qt3utils.hardware.singlequantum import websq_bias as wb
 
         def job():
+            before = wb.request(self.host, self.port, "BiasCurrent")
+            if not isinstance(before, list):
+                raise RuntimeError(f"could not read the bias currents first ({before!r})")
+            self._bias_before = [float(b) for b in before]
             wb.set_value(self.host, self.port, "IVScanStart", start)
             wb.set_value(self.host, self.port, "IVScanEnd", end)
             wb.set_value(self.host, self.port, "IVScanIncrement", inc)
@@ -288,7 +293,7 @@ class CriticalCurrentTab:
         self.iv, self.ic = [], []
         self._draw()
         self._buttons()
-        self._say(f"IV scan {start:g} → {end:g} µA in {inc:g} µA steps, {period} ms each…")
+        self._say(f"IV scan {start:g} to {end:g} µA in {inc:g} µA steps, {period} ms each…")
         self.worker.submit("start SNSPD IV scan", job, self._started_done)
 
     def _started_done(self, ok, result):
@@ -355,14 +360,49 @@ class CriticalCurrentTab:
             self._poll_job = None
         was = self.mode
         self.mode = None
+        before, self._bias_before = self._bias_before, None
+        if was == "scan" and before:
+            self._restore(before, text, level)
+            return
         self._free_counter()
         if self._closed:
             return
         self._buttons()
         self._say(text, level)
-        if was == "scan":
-            self._load_history()
         self.panel.read_now()  # the bias as the driver left it
+
+    def _restore(self, before, text, level):
+        """The driver leaves the bias at 0 after its IV scan: put every channel back."""
+        from qt3utils.hardware.singlequantum.websq_bias import restore_bias, iv_scan
+        ch = self.ch
+
+        def job():
+            for _ in range(20):  # make sure the driver's scan has really ended
+                from qt3utils.hardware.singlequantum.websq_bias import request
+                if request(self.host, self.port, "IVScanEnable") is not True:
+                    break
+                iv_scan(self.host, self.port, False)
+                time.sleep(0.5)
+            return restore_bias(self.host, self.port, before)
+
+        def done(ok, back):
+            self._free_counter()
+            if ok and isinstance(back, list) and len(back) >= ch:
+                bad = [i + 1 for i, (b, w) in enumerate(zip(back, before)) if abs(float(b) - w) > 0.005]
+                note = (f" Bias put back (channel {ch}: {float(back[ch - 1]):.2f} µA)." if not bad else
+                        f" Could not put back the bias of channel(s) {', '.join(map(str, bad))}: check the SNSPD.")
+                lvl = level if not bad else "warning"
+            else:
+                note, lvl = f" Could not put the bias back ({back!r}): check the SNSPD section.", "warning"
+            if not self._closed:
+                self._buttons()
+                self._say(text + note, lvl)
+                self._load_history()
+            else:
+                self.hub.post("SNSPD", text + note, lvl)
+            self.panel.read_now()
+        self._say(text + " Putting the bias back…", log=False)
+        self.worker.submit("restore SNSPD bias", job, done)
 
     def _buttons(self):
         scanning, searching = self.mode == "scan", self.mode == "search"

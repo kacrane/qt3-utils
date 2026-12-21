@@ -69,6 +69,10 @@ class FakeDriverBias(unittest.TestCase):
             iv, ic = wb.iv_history(h, p, 1)
             self.assertEqual([b for b, _ in iv], [10.0, 11.0, 12.0])
             self.assertEqual(len(ic), 3)
+            self.assertEqual(wb.request(h, p, "BiasCurrent")[0], 0.0)  # as the real driver leaves it
+            back = wb.restore_bias(h, p, [12.3, 27.8, 30.05, 29.3, 26.05, 26.05, 43.05, 41.05])
+            self.assertAlmostEqual(back[0], 12.3)
+            self.assertAlmostEqual(back[7], 41.05)
         finally:
             srv.close()
 

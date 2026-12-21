@@ -263,7 +263,6 @@ class FakeWebSQ:
     def _iv_scan(self):
         self.iv_running = True
         self.iv_points, self.ic_points = [], []
-        keep = list(self.bias)
         a, e, d = (self.iv_settings[k] for k in ("IVScanStart", "IVScanEnd", "IVScanIncrement"))
         b = a
         while self.iv_running and (b <= e + 1e-9 if d > 0 else b >= e - 1e-9):
@@ -272,7 +271,7 @@ class FakeWebSQ:
             self.ic_points.append(ic)
             time.sleep(max(self.period_ms, 10) / 1000.0 + 0.05)
             b += d
-        self.bias = keep
+        self.bias = [0.0] * len(self.bias)  # the TQLM driver leaves every bias at 0 after its scan
         self.iv_running = False
 
     def _auto(self):
