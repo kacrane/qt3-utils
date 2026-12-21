@@ -229,11 +229,11 @@ class CriticalCurrentTab:
             line.set_visible(True)
             text = f"{x:.2f} µA"
             series = self._series.get(ax)
-            if series:
+            if series:  # the nearest data point only (Kendall 2026-12-21)
                 xs, ys, name = series
                 j = min(range(len(xs)), key=lambda k: abs(xs[k] - x))
                 unit = " V" if "V" in name else ""
-                text += f"\nnearest {xs[j]:.2f} µA: {ys[j]:.4g}{unit}"
+                text = f"{xs[j]:.2f} µA: {ys[j]:.4g}{unit}"
             label.set_text(text)
             label.set_visible(True)
         self.canvas.draw_idle()

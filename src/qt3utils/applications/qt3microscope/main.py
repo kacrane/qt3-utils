@@ -810,6 +810,8 @@ class MicroscopeWindow:
         if self.panels.get("snspd") is not None:  # the SNSPD section shows it too
             self.snspd_temp.listeners.append(self.panels["snspd"].show_temperature)
             self.CHIP_SECTIONS = dict(self.CHIP_SECTIONS, snspd_temp="snspd")
+        from qt3utils.applications.qt3microscope import counters
+        counters.latch_listeners.append(self.snspd_temp.set_latched)  # "latched" on the same chip
 
         def note_counting(what, go):
             self.snspd_temp.counting(what)

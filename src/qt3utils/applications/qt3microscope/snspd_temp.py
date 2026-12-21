@@ -10,6 +10,10 @@ own worker, so the window and the counts are not slowed down:
   red     above red_above_k (default 5 K)
   gray ?  the driver did not give a temperature (so a silent failure is seen)
 
+The same chip also shows "latched" in red while the scope, an image scan or
+XYZ Optimization reads 0 counts (counters.check_latched, Kendall 2026-12-21),
+and blinks when that starts. The latch popup still opens as before.
+
 Nothing is blocked. When SNSPD data is started (scope Start, an image scan,
 XYZ Optimization, a Santec sweep with the SNSPD) while the chip is yellow or
 red, the chip blinks and a warning goes to the Log.
@@ -18,7 +22,7 @@ Profile (hardware:):
     snspd_temperature: {host: "3.3.44.57", control_port: 12000, yellow_above_k: 2.5,
                         red_above_k: 5.0, poll_s: 60}
 status:
-    - {key: snspd_temp, label: "SNSPD T"}
+    - {key: snspd_temp, label: "SNSPD"}
 """
 
 import logging
@@ -46,6 +50,7 @@ class SnspdTemperature:
         self.poll_ms = int(1000 * max(5.0, float(self.cfg.get("poll_s", 60))))
         self.worker = hub.worker("snspd temperature")
         self.temperature = None
+        self.latched = False
         self.read_at = None
         self.note = "Not read yet."
         self._blinking = False
@@ -66,7 +71,22 @@ class SnspdTemperature:
     def warm(self):
         return self.temperature is not None and self.temperature > self.limit
 
+    def set_latched(self, latched):
+        """From counters.check_latched when the SNSPD latches or recovers."""
+        latched = bool(latched)
+        if latched == self.latched:
+            return
+        self.latched = latched
+        self._show()
+        if latched:
+            self.blink()
+
     def _tip(self):
+        latch = ("SNSPD LATCHED: it reads 0 counts (not even dark counts). Reset in the warning window, or "
+                 "lower the light or the bias.\n" if self.latched else "")
+        return latch + self._temp_tip()
+
+    def _temp_tip(self):
         if self.temperature is None:
             return (f"SNSPD temperature: unknown.\n{self.note}\n"
                     f"Read every {self.poll_ms // 1000} s from the driver at {self.host}.")
@@ -115,8 +135,11 @@ class SnspdTemperature:
         else:
             state, color = "cold", None
         if self.chip is not None:
+            text = None if color is None else ("T ?" if t is None else f"{t:.1f} K")
+            if self.latched:  # latched wins the color; the temperature stays in the text if it is shown
+                text, color = ("latched" if text is None else f"latched, {text}"), RED
             if color is not None:
-                self.chip.set("?" if t is None else f"{t:.1f} K", color)
+                self.chip.set(text, color)
             self._visible(color is not None)
         if state != self._last_state:
             if state in ("yellow", "red"):
@@ -138,6 +161,8 @@ class SnspdTemperature:
 
     def counting(self, what="SNSPD data"):
         """SNSPD data is starting: if warm, blink the chip and warn (never blocks)."""
+        if self.latched:
+            self.blink()
         if not self.warm:
             return
         now = time.monotonic()
@@ -156,7 +181,8 @@ class SnspdTemperature:
         self._blinking = True
         widgets = [chip] + [w for w in chip.winfo_children()]
         normal = {w: (w.cget("bg"), w.cget("fg") if isinstance(w, tk.Label) else None) for w in widgets}
-        hot = RED if self.temperature > self.red_limit else YELLOW
+        hot = (RED if self.latched or (self.temperature is not None and self.temperature > self.red_limit)
+               else YELLOW)
         text_on = "white" if hot == RED else "black"
 
         def step(n):

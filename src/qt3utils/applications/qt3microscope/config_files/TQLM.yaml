@@ -12,7 +12,7 @@ QT3MICROSCOPE:
     - {key: superk, label: "SuperK"}  # back on both setups (Kendall, 2026-12-02)
     - {key: power, label: "P obj"}
     - {key: counts, label: "Scope - SNSPD"}
-    - {key: snspd_temp, label: "SNSPD T"}  # only above 2.5 K (yellow) / 5 K (red), Kendall 2026-12-18
+    - {key: snspd_temp, label: "SNSPD"}  # only above 2.5 K (yellow) / 5 K (red), Kendall 2026-12-18; red "latched" too (2026-12-21)
     - {key: micrometers, label: "Micrometers"}
     - {key: piezo, label: "Piezo"}
     - {key: flippers, label: "Flippers", problems_only: true}  # shown only on a problem (2026-12-02)
@@ -137,7 +137,7 @@ QT3MICROSCOPE:
       # pixels add up several lines. The driver pauses ~28 ms between lines and
       # counts at least 10 ms (measured 2026-12-14), so keep this long.
     # SNSPD temperature (detector stage) from the Single Quantum driver, read
-    # every poll_s seconds. The SNSPD T chip is hidden at or below
+    # every poll_s seconds. The SNSPD chip is hidden at or below
     # yellow_above_k, yellow above it, red above red_above_k, gray "?" if the
     # driver gives no temperature. It never stops a measurement; starting
     # SNSPD data while it shows blinks it and logs a warning (Kendall, 2026-12-18).

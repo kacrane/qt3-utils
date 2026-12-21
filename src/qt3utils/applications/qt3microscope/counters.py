@@ -167,6 +167,15 @@ LATCH_ZEROS = 3          # this many 0 reads in a row mean latched
 LATCH_CLEAR = 20
 _latch = {"win": None, "zeros": 0, "live": 0, "latched": False, "dismissed": False}
 latch_reset = {"fn": None}   # fn(on_done) that cycles the bias, or None
+latch_listeners = []         # fn(latched: bool), called when the state changes (the SNSPD chip)
+
+
+def _notify_latch(state):
+    for fn in list(latch_listeners):
+        try:
+            fn(state)
+        except Exception:
+            logging.getLogger(__name__).exception("latch listener failed")
 
 
 def check_latched(widget, values, cfg, what="scan"):
@@ -181,6 +190,7 @@ def check_latched(widget, values, cfg, what="scan"):
         v = v[np.isfinite(v)]
     except Exception:
         return False
+    was = _latch["latched"]
     for x in v:
         if x == 0:
             _latch["zeros"] += 1
@@ -192,6 +202,8 @@ def check_latched(widget, values, cfg, what="scan"):
             _latch["zeros"] = 0
             if _latch["latched"] and _latch["live"] >= LATCH_CLEAR:
                 _latch["latched"] = False
+    if _latch["latched"] != was:
+        _notify_latch(_latch["latched"])
     if not _latch["latched"]:
         if _latch["win"] is not None or _latch["dismissed"]:
             _latch["dismissed"] = False

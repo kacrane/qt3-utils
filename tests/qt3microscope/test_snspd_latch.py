@@ -28,6 +28,18 @@ class LatchCheck(unittest.TestCase):
         counters._latch.update(win=None, zeros=0, live=0, latched=False, dismissed=False)
         self.cfg = {"detector": "SNSPD", "warn_latched": True, "counter": {"class_name": "X", "import_path": "x"}}
 
+    def test_listeners_on_change_only(self):
+        seen = []
+        self.c.latch_listeners.append(seen.append)
+        try:
+            w = _Widget()
+            self.c.check_latched(w, [0, 0, 0], self.cfg)
+            self.c.check_latched(w, [0, 0], self.cfg)
+            self.c.check_latched(w, [5] * 25, self.cfg)
+            self.assertEqual(seen, [True, False])
+        finally:
+            self.c.latch_listeners.remove(seen.append)
+
     def test_off_without_flag(self):
         self.assertFalse(self.c.check_latched(_Widget(), [0, 0, 0, 0], {"detector": "SPCM"}))
 
