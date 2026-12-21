@@ -995,6 +995,24 @@ class MicroscopeWindow:
                     line_tab.set_detector(scan.get("photodiode"))
                 self.tabs.select(self.tab_pages[line_name])
             self.image_tab.on_optimize = optimize
+        if hasattr(self, "image_tab") and hasattr(self, "line_tab"):
+            # One Detector choice for Image scan and XYZ Optimization: changing
+            # either changes the other (Kendall, 2026-12-21).
+            syncing = [False]
+
+            def follow(tab):
+                def fn(pd):
+                    if syncing[0]:
+                        return
+                    syncing[0] = True
+                    try:
+                        tab.set_detector(pd)
+                    finally:
+                        syncing[0] = False
+                return fn
+            self.image_tab.on_detector = follow(self.line_tab)
+            self.line_tab.on_detector = follow(self.image_tab)
+            self.line_tab.set_detector(self.scan_engine.image_detector)  # start in step
 
     def _attach_santec_sweep_tab(self, hw):
         """Santec sweep tab (simplified from qt3santec's Sweeps, 2026-12-14): needs

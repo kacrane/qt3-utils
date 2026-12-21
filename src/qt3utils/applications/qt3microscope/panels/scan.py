@@ -622,6 +622,9 @@ class ImageScanTab(_PlotTab):
                   wraplength=int(230 * scale)).grid(row=r + 10, column=0, columnspan=2, sticky="w", pady=(10, 0))
         # Set by the window: switches to the XYZ Optimization tab.
         self.on_optimize = None
+        # Set by the window: on_detector(pd) when the Detector changes, so
+        # XYZ Optimization uses the same one (Kendall, 2026-12-21).
+        self.on_detector = None
         self.optimize_btn = ttk.Button(self.left, text="Optimize Position",
                                        command=lambda: self.on_optimize and self.on_optimize())
         self.optimize_btn.grid(row=r + 11, column=0, columnspan=2, sticky="w", pady=(4, 0))
@@ -889,6 +892,8 @@ class ImageScanTab(_PlotTab):
             self._time_state["detector"] = pd["name"] if pd else None
             self._save_time_state()
         self._norm_labels()
+        if self.on_detector is not None:  # XYZ Optimization follows (main.py)
+            self.on_detector(pd)
 
     @staticmethod
     def unit(scan):
@@ -1505,6 +1510,7 @@ class LineScanTab(_PlotTab):
         # Position" on the Image scan tab sets it to that image's detector.
         # Remembered in LINE_STATE_FILE.
         self.detector_combo = None
+        self.on_detector = None  # set by the window: the Image scan follows this choice
         self.detector = None  # None = photon counter, else one of engine.photodiodes
         saved = statefiles.load(LINE_STATE_FILE).get("detector")
         self.detector = next((p for p in engine.photodiodes if p["name"] == saved), None)
@@ -1613,6 +1619,8 @@ class LineScanTab(_PlotTab):
         self.detector = pd
         if self.detector_combo is not None:
             self.detector_var.set(ImageScanTab._pd_choice(pd) if pd else self._detector_names[0])
+        if self.on_detector is not None:  # the Image scan follows (main.py)
+            self.on_detector(pd)
         if statefiles.load(LINE_STATE_FILE).get("detector") != (pd["name"] if pd else None):
             statefiles.update(LINE_STATE_FILE, {"detector": pd["name"] if pd else None}, what="XYZ detector")
             self.redraw()
