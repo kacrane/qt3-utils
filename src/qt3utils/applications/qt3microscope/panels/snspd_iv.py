@@ -18,6 +18,7 @@ and the scans wait (they would read the swept bias). Close the tab with
 """
 
 import csv
+import json
 import logging
 import os
 import time
@@ -27,6 +28,26 @@ from tkinter import filedialog, messagebox, ttk
 from qt3utils.applications.qt3microscope import savedir
 from qt3utils.applications.qt3microscope.theme import C
 from qt3utils.applications.qt3microscope.widgets import StatusLine, ToolTip
+
+VIEW_FILE = os.path.join(os.path.expanduser("~"), ".qt3utils", "qt3microscope_snspd_iv.json")
+
+
+def _load_view():
+    try:
+        with open(VIEW_FILE) as f:
+            v = json.load(f)
+        return {"cps": bool(v.get("cps", False)), "log": bool(v.get("log", False))}
+    except Exception:
+        return {"cps": False, "log": False}
+
+
+def _save_view(view):
+    try:
+        os.makedirs(os.path.dirname(VIEW_FILE), exist_ok=True)
+        with open(VIEW_FILE, "w") as f:
+            json.dump(view, f)
+    except Exception:
+        logging.getLogger(__name__).debug("could not save %s", VIEW_FILE, exc_info=True)
 
 logger = logging.getLogger(__name__)
 
@@ -73,6 +94,10 @@ class CriticalCurrentTab:
         self._bias_before = None  # every channel's bias before an IV scan, put back after it
         self.found = None
         self._zoomed = False   # x range from the count onset to Ic (Zoom button)
+        self._period_ms = None  # integration of the scan shown (for counts/s)
+        view = _load_view()     # counts/s and log toggles, remembered
+        self.cps_var = tk.BooleanVar(value=view["cps"])
+        self.log_var = tk.BooleanVar(value=view["log"])
         self._build()
         self._load()
 
@@ -109,6 +134,13 @@ class CriticalCurrentTab:
                                   "plateau (or 85 % of Ic if they never level off) up to 95 % of Ic.")
         self.zoom_btn = ttk.Button(ic_row, text="Zoom to Ic", command=self.toggle_zoom, state="disabled", width=11)
         self.zoom_btn.pack(side="left", padx=(self.px(10), 0))
+        for text, var, tip in (("Counts/s", self.cps_var, "Show the counts per second (counts / integration "
+                                                          "time), so scans with different integration times compare."),
+                               ("Log scale", self.log_var, "Log scale for the counts plot: shows the dark counts "
+                                                           "and the rise of a strong signal better.")):
+            cb = ttk.Checkbutton(ic_row, text=text, variable=var, command=self._view_changed)
+            cb.pack(side="left", padx=(self.px(10), 0))
+            ToolTip(cb, tip)
         ToolTip(self.zoom_btn, "Show the bias range from where the counts start to rise up to the critical "
                                "current (or the end of the scan), on both plots, and put that range in Start and "
                                "Stop so it can be scanned again. Press again for the full range.\n"
@@ -198,14 +230,22 @@ class CriticalCurrentTab:
                                   text=f"Set bias to Ic ({fit['ic']:.2f} µA)" if fit["ic"] is not None
                                   else "Set bias to Ic")
         self._series = {}
+        cps = self.cps_var.get() and bool(self._period_ms)
+        log = self.log_var.get()
+        ic_pts = [(x, y * 1000.0 / self._period_ms) for x, y in self.ic] if cps else self.ic
+        if log:  # 0 has no place on a log axis (dark gaps, after the switch)
+            ic_pts = [(x, y) for x, y in ic_pts if y > 0]
         for ax, pts, title, ylabel in ((self.ax_iv, self.iv, "Critical current check", "Mon. (V)"),
-                                       (self.ax_ic, self.ic, "Counts vs. bias current", "Counts")):
+                                       (self.ax_ic, ic_pts, "Counts vs. bias current",
+                                        "Counts/s" if cps else "Counts")):
             ax.clear()
             ax.set_title(title, fontsize=10)
             ax.set_xlabel("Bias current (µA)", fontsize=9)
             ax.set_ylabel(ylabel, fontsize=9)
             ax.tick_params(labelsize=8)
             ax.grid(True, alpha=0.3)
+            if ax is self.ax_ic and log:
+                ax.set_yscale("log")  # zero counts (after the switch) are left out
             if pts:
                 xs, ys = zip(*sorted(pts))
                 ax.plot(xs, ys, ".-", color="deeppink", ms=3, lw=1)
@@ -226,10 +266,16 @@ class CriticalCurrentTab:
                 xs_ = self._series.get(ax)
                 if xs_:
                     inside = [y for x, y in zip(xs_[0], xs_[1]) if zoom[0] <= x <= zoom[1]]
-                    if inside:
+                    if ax is self.ax_ic and log:
+                        pos = [y for y in inside if y > 0]
+                        if pos:
+                            ax.set_ylim(min(pos) / 1.5, max(pos) * 1.5)
+                    elif inside:
                         lo, hi = min(inside), max(inside)
                         pad = 0.06 * (hi - lo or 1.0)
                         ax.set_ylim(lo - pad, hi + pad)
+        if log and not (self._zoomed and zoom) and self.iv:
+            self.ax_ic.set_xlim(self.ax_iv.get_xlim())  # same bias range though the 0s are left out
         if hasattr(self, "ic_label"):
             if fit["ic"] is not None:
                 self.ic_label.configure(text=f"Ic = {fit['ic']:.2f} ± {fit['err']:.2f} µA", fg="#2e9dff")
@@ -305,6 +351,11 @@ class CriticalCurrentTab:
                 var.set(str(vals[key]))
         if not self.vars["InptMeasurementPeriod"].get():
             self.vars["InptMeasurementPeriod"].set("100")
+        if self._period_ms is None:  # the driver's period now: the last scan's, unless something changed it since
+            try:
+                self._period_ms = float(vals.get("InptMeasurementPeriod")) or None
+            except (TypeError, ValueError):
+                pass
         dark = vals.get("DarkCountsAutoIV")
         if isinstance(dark, list):
             self._dark_all = dark
@@ -403,6 +454,7 @@ class CriticalCurrentTab:
             wb.set_period(self.host, self.port, period)
             return wb.iv_scan(self.host, self.port, True)
         self.mode, self._seen_running, self._started = "scan", False, time.monotonic()
+        self._period_ms = period
         self.iv, self.ic = [], []
         self._draw()
         self._buttons()
@@ -561,6 +613,13 @@ class CriticalCurrentTab:
         self._say(f"Searching for the bias that gives {dark:g} dark counts/s…")
         self.worker.submit("start SNSPD bias search", job, self._started_done)
 
+    def _view_changed(self):
+        _save_view({"cps": self.cps_var.get(), "log": self.log_var.get()})
+        if self.cps_var.get() and not self._period_ms:
+            self._say("Counts/s needs the scan's integration time; read it from the driver or run a scan.",
+                      "warning", log=False)
+        self._draw()
+
     def toggle_zoom(self):
         """Zoom to Ic / Full range, and put that range in Start and Stop so it can be scanned again."""
         self._zoomed = not self._zoomed
@@ -629,6 +688,8 @@ class CriticalCurrentTab:
                 w.writerow([f"# critical current {fit['ic']:.3f} +/- {fit['err']:.3f} uA (from the {fit['how']})"])
             elif fit.get("max_bias") is not None:
                 w.writerow([f"# no switch up to {fit['max_bias']:.3f} uA"])
+            if self._period_ms:
+                w.writerow([f"# integration {self._period_ms:g} ms per point (counts are per integration)"])
             w.writerow(["bias_uA", "monitor_V", "counts"])
             for b in sorted(rows):
                 w.writerow(rows[b])
