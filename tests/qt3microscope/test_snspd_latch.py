@@ -101,5 +101,37 @@ class FakeDriverBias(unittest.TestCase):
             srv.close()
 
 
+@unittest.skipUnless(HAVE_NUMPY, "needs numpy")
+class LatchPoint(unittest.TestCase):
+    """Image scan: where the counts dropped to 0 (scan.py ImageScanTab._find_latch_point)."""
+
+    def _scan(self, mode):
+        import numpy as np
+        n = 5
+        z = np.full((n, n), np.nan)
+        z[0] = [10, 10, 10, 10, 10]
+        return {"n_pixels": n, "mode": mode, "id": "001", "data_z": z,
+                "data_x": np.arange(n) * 1.0, "data_y": np.arange(n) * 10.0}
+
+    def _find(self, scan, row):
+        try:
+            from qt3utils.applications.qt3microscope.panels.scan import ImageScanTab
+        except Exception as e:  # tkinter/matplotlib missing
+            self.skipTest(str(e))
+        tab = ImageScanTab.__new__(ImageScanTab)
+        return ImageScanTab._find_latch_point(tab, scan, row)
+
+    def test_raster(self):
+        s = self._scan("raster")
+        s["data_z"][1] = [10, 10, 0, 0, 0]
+        s["data_z"][2] = [0, 0, 0, 0, 0]
+        self.assertEqual(self._find(s, 2), {"x": 2.0, "y": 10.0, "scan_id": "001"})
+
+    def test_snake_odd_row_backwards(self):
+        s = self._scan("snake")
+        s["data_z"][1] = [0, 0, 10, 10, 10]  # measured right to left: 0s start at column 1
+        self.assertEqual(self._find(s, 1), {"x": 1.0, "y": 10.0, "scan_id": "001"})
+
+
 if __name__ == "__main__":
     unittest.main()

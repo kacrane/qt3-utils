@@ -167,6 +167,7 @@ LATCH_ZEROS = 3          # this many 0 reads in a row mean latched
 LATCH_CLEAR = 20
 _latch = {"win": None, "zeros": 0, "live": 0, "latched": False, "dismissed": False}
 latch_reset = {"fn": None}   # fn(on_done) that cycles the bias, or None
+latch_open_iv = {"fn": None}  # fn() that opens the Critical current tab (set by the window)
 latch_listeners = []         # fn(latched: bool), called when the state changes (the SNSPD chip)
 
 
@@ -178,10 +179,15 @@ def _notify_latch(state):
             logging.getLogger(__name__).exception("latch listener failed")
 
 
-def check_latched(widget, values, cfg, what="scan"):
+def check_latched(widget, values, cfg, what="scan", go_to=None):
     """Look at a read (counts per sample/pixel, oldest first). Opens the
     latch warning after LATCH_ZEROS reads of 0 in a row and closes it after
-    LATCH_CLEAR reads with counts in a row. Returns True while latched."""
+    LATCH_CLEAR reads with counts in a row. Returns True while latched.
+
+    go_to (image scans only, Kendall 2026-12-21): fn(report) that moves the
+    piezos to where the counts dropped to 0; with it the window also offers
+    the Critical current tab, so a bias can be chosen at the bright spot.
+    report(text) shows a note in the window."""
     if not (cfg or {}).get("warn_latched", False):
         return False
     try:
@@ -216,10 +222,17 @@ def check_latched(widget, values, cfg, what="scan"):
                 f"light or a bias current too close to the critical current. The {what} keeps running, "
                 f"but its counts are 0.\n\nReset sets the bias current to 0 and back. If it latches "
                 f"again, lower the light or the bias (SNSPD section).")
+        if go_to is not None:
+            text = (f"The {name} reads 0 counts during this {what}, not even dark counts. It has probably "
+                    f"latched on a spot brighter than where the bias was chosen. The {what} keeps running, "
+                    f"but its counts are 0.\n\nTo choose a new bias: pause or cancel the scan, Go to latch "
+                    f"point (where the counts dropped to 0), run a Critical current check there and set a "
+                    f"bias in the green range. Reset only sets the bias to 0 and back, so over the same "
+                    f"bright spot it will latch again.")
         print(f"WARNING: {text}")
         logging.getLogger(__name__).warning("%s latched? The %s reads 0 counts.", name, what)
         _latch["win"] = "opening"
-        widget.after(10, lambda: _show_latch(widget, f"{name} latched?", text))
+        widget.after(10, lambda: _show_latch(widget, f"{name} latched?", text, go_to))
     return True
 
 
@@ -235,7 +248,7 @@ def _close_latch():
         pass
 
 
-def _show_latch(widget, title, text):
+def _show_latch(widget, title, text, go_to=None):
     import tkinter as tk
     from tkinter import ttk
     if _latch["win"] != "opening":
@@ -254,6 +267,21 @@ def _show_latch(widget, title, text):
                   wraplength=int(380 * scale), justify="left").pack(anchor="w", pady=(int(6 * scale), 0))
         row = ttk.Frame(body)
         row.pack(anchor="e", pady=(int(10 * scale), 0))
+        note = ttk.Label(body, text="", wraplength=int(380 * scale), justify="left")
+        note.pack(anchor="w", pady=(int(6 * scale), 0), before=row)
+
+        def report(t):
+            try:
+                note.configure(text=t)
+            except tk.TclError:
+                pass
+        if go_to is not None:
+            tools = ttk.Frame(body)
+            tools.pack(anchor="w", pady=(int(8 * scale), 0), before=note)
+            ttk.Button(tools, text="Go to latch position", command=lambda: go_to(report)).pack(
+                side="left", padx=(0, int(6 * scale)))
+            if latch_open_iv["fn"] is not None:
+                ttk.Button(tools, text="Critical current check…", command=latch_open_iv["fn"]).pack(side="left")
         state = ttk.Label(row, text="")
         state.pack(side="left", padx=(0, int(8 * scale)))
         if latch_reset["fn"] is not None:

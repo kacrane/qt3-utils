@@ -914,7 +914,10 @@ class ImageScanTab(_PlotTab):
             if not (i == 0 and counters.warn_if_no_counts(self.frame, result, self.engine.counter_cfg,
                                                           "image scan")):
                 counters.clear_no_counts_warning(result)
-            counters.check_latched(self.frame, result, self.engine.counter_cfg, "image scan")
+            was_latched = counters._latch["latched"]
+            if counters.check_latched(self.frame, result, self.engine.counter_cfg, "image scan",
+                                      go_to=self._go_to_latch) and not was_latched:
+                self.latch_point = self._find_latch_point(scan, i)
             if self.shown is scan or self.pinned is scan:
                 self.redraw()
             self._gallery_update(scan)
@@ -1094,6 +1097,54 @@ class ImageScanTab(_PlotTab):
         alpha = 1.0 - 0.85 * min(1.0, abs(dz) / self.box_z_full) if self.box_z_full > 0 else 1.0
         ax.add_patch(Rectangle((e[0], e[2]), e[1] - e[0], e[3] - e[2], fill=False, edgecolor=C.pin,
                                linewidth=1.8, alpha=alpha, clip_on=True))
+
+    # -- SNSPD latch position (Kendall 2026-12-21) --------------------------------------
+    latch_point = None  # {"x", "y", "scan_id"}: where the counts dropped to 0
+
+    @staticmethod
+    def _time_order(scan, row):
+        """Pixel columns of a row in the order they were measured."""
+        n = scan["n_pixels"]
+        back = scan.get("mode", "raster") == "snake" and row % 2 == 1
+        return range(n - 1, -1, -1) if back else range(n)
+
+    def _find_latch_point(self, scan, last_row):
+        """The first pixel of the run of 0s that ends at the newest pixel."""
+        found = None
+        for r in range(last_row, -1, -1):
+            for j in reversed(list(self._time_order(scan, r))):
+                v = scan["data_z"][r][j]
+                if not (np.isfinite(v) and v == 0):
+                    break
+                found = (r, j)
+            else:
+                continue  # the whole row was 0: keep going back
+            break
+        if found is None:
+            return None
+        r, j = found
+        x, y = float(scan["data_x"][j]), float(scan["data_y"][r])
+        logger.info("SNSPD latched at x %.2f, y %.2f µm (image %s, row %d)", x, y, scan["id"], r + 1)
+        return {"x": x, "y": y, "scan_id": scan["id"]}
+
+    def _go_to_latch(self, report):
+        p = self.latch_point
+        if p is None:
+            report("No latch position found in this image.")
+            return
+        if self.running is not None or self.engine.busy:
+            report("The image scan is still running: pause or cancel it, then press Go to latch position again.")
+            return
+
+        def done(ok, res):
+            if ok:
+                self.engine.goto = {"x": p["x"], "y": p["y"], "z": self.engine.position("z"),
+                                    "scan_id": p["scan_id"], "time": datetime.datetime.now()}
+            report(f"Moved to the latch position, x {p['x']:.2f}, y {p['y']:.2f} µm." if ok
+                   else f"Move failed: {res}")
+            self.redraw()
+
+        self.engine.move([("x", p["x"]), ("y", p["y"])], done)
 
     def _go_to(self):
         x, y = self._rclick_xy

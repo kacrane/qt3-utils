@@ -791,6 +791,7 @@ class MicroscopeWindow:
         panel = SnspdPanel(section, self.hub, hw["snspd"], scale=self.scale)
         panel.scope = self.panels.get("scope")  # the critical current check needs it stopped
         counters.latch_reset["fn"] = panel.reset_latch  # the latch warning's Reset button
+        counters.latch_open_iv["fn"] = panel.open_iv    # its Critical current check… (image scans)
         return panel
 
     # ----- SNSPD temperature chip (TQLM, 2026-12-18) -------------------------
