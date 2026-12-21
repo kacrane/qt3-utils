@@ -125,6 +125,10 @@ class CriticalCurrentTab:
         self.save_btn.grid(row=1, column=5)
         ToolTip(self.save_btn, f"Save channel {self.ch}'s scan as a CSV (bias, monitor voltage, counts).")
         ttk.Button(scan, text="Read last scan", command=self._load_history).grid(row=1, column=6, padx=(6, 0))
+        self.ic_btn = ttk.Button(scan, text="Set bias to Ic", command=self.use_ic, state="disabled")
+        self.ic_btn.grid(row=1, column=7, padx=(6, 0))
+        ToolTip(self.ic_btn, f"Set channel {self.ch}'s bias to the fitted critical current (needs a scan "
+                             "that switched). Biasing right at Ic can latch the detector.")
 
         auto = ttk.LabelFrame(body, text="Automatic bias current finder", padding=(8, 4, 8, 6))
         auto.pack(fill="x", pady=(self.px(8), 0))
@@ -157,6 +161,11 @@ class CriticalCurrentTab:
         fit = critical_current(self.iv, self.ic)
         half = counts_half_max(self.ic, fit["ic"])
         self.fit = fit
+        if hasattr(self, "ic_btn"):
+            ok = fit["ic"] is not None and not self.mode
+            self.ic_btn.configure(state="normal" if ok else "disabled",
+                                  text=f"Set bias to Ic ({fit['ic']:.2f} µA)" if fit["ic"] is not None
+                                  else "Set bias to Ic")
         self._series = {}
         for ax, pts, title, ylabel in ((self.ax_iv, self.iv, "Critical current check", "Mon. (V)"),
                                        (self.ax_ic, self.ic, "Counts vs. bias current", "Counts")):
@@ -178,11 +187,11 @@ class CriticalCurrentTab:
                 ax.axvline(fit["ic"], color="#2e9dff", lw=1.6)
                 ax.text(0.02, 0.96, f"Ic = {fit['ic']:.2f} ± {fit['err']:.2f} µA", transform=ax.transAxes,
                         ha="left", va="top", fontsize=11, fontweight="bold", color="#2e9dff",
-                        bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#2e9dff", alpha=0.85))
+                        bbox=dict(boxstyle="round,pad=0.25", fc=C.plot_bg, ec="#2e9dff", alpha=0.9))
             elif fit["max_bias"] is not None:
                 ax.text(0.02, 0.96, f"Ic > {fit['max_bias']:.2f} µA (no switch in this scan)",
                         transform=ax.transAxes, ha="left", va="top", fontsize=10, fontweight="bold",
-                        color="#e08a00", bbox=dict(boxstyle="round,pad=0.25", fc="white", ec="#e08a00", alpha=0.85))
+                        color="#e08a00", bbox=dict(boxstyle="round,pad=0.25", fc=C.plot_bg, ec="#e08a00", alpha=0.9))
             if ax is self.ax_ic and half is not None:
                 ax.axvline(half, color="#2e9d3a", lw=1.0, ls=":")
                 ax.text(0.02, 0.84, f"half plateau {half:.2f} µA", transform=ax.transAxes, ha="left",
@@ -194,7 +203,8 @@ class CriticalCurrentTab:
             line = ax.axvline(lim[0], color="#888888", lw=0.8, visible=False)
             ax.set_xlim(lim)  # the hidden line must not widen the axis
             label = ax.text(0.98, 0.04, "", transform=ax.transAxes, ha="right", va="bottom", fontsize=9,
-                            visible=False, bbox=dict(boxstyle="round,pad=0.2", fc="#ffffe0", ec="#888888"))
+                            visible=False, color=C.plot_text,
+                            bbox=dict(boxstyle="round,pad=0.2", fc=C.tooltip, ec=C.faint))
             self._hover.append((ax, line, label))
         self.fig.tight_layout()
         self.canvas.draw_idle()
@@ -471,6 +481,8 @@ class CriticalCurrentTab:
                                 state="normal" if not searching else "disabled")
         self.search_btn.configure(text="Stop" if searching else "Search",
                                   state="normal" if not scanning else "disabled")
+        has_ic = (getattr(self, "fit", None) or {}).get("ic") is not None
+        self.ic_btn.configure(state="normal" if has_ic and not self.mode else "disabled")
 
     # -- bias finder --------------------------------------------------------------
     def toggle_search(self):
@@ -505,6 +517,14 @@ class CriticalCurrentTab:
         self._buttons()
         self._say(f"Searching for the bias that gives {dark:g} dark counts/s…")
         self.worker.submit("start SNSPD bias search", job, self._started_done)
+
+    def use_ic(self):
+        fit = getattr(self, "fit", None) or {}
+        if fit.get("ic") is None or self.mode:
+            return
+        ua = round(fit["ic"], 2)
+        self._say(f"Setting channel {self.ch} bias to the fitted Ic, {ua:.2f} µA.")
+        self.panel.set_bias(ua, lambda ok, r: self._draw())
 
     def use_found(self):
         if self.found is None:
