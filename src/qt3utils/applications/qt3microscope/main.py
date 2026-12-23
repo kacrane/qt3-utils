@@ -900,8 +900,10 @@ class MicroscopeWindow:
                 fp.msg_var.set(f"Mirrors left on the counter: {engine.busy}")
                 return
             fp.auto_switch("camera")
-        elif name == "Image scan" and getattr(self, "scan_engine", None) is not None:
-            # The Image scan's detector: the photon counter, or a photodiode's path.
+        elif name in self.COUNTER_TABS and getattr(self, "scan_engine", None) is not None:
+            # The scan tabs' (shared) Detector: the photon counter, or a
+            # photodiode's path. XYZ Optimization used to flip to the counter
+            # here, which then switched the Detector back to the SNSPD.
             engine = self.scan_engine
             if engine.busy:
                 return  # a scan already put the mirrors where it needs them

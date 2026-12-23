@@ -202,6 +202,7 @@ QT3MICROSCOPE:
     scan:
       inter_scan_settle_time: 0.01
       # mode: raster or snake; as TQLM qt3scan (faster with the SNSPD). Use raster if edges shift row to row, as they did on VQLM.
+      # Photodiode (PDA10CS2) image scans always run raster unless photodiode_mode: snake is added here.
       image: {range: 80, pixels: 80, time: 1, mode: snake}
       line: {range_xy: 3, range_z: 20, pixels: 50, time: 1}
     # Flip mirrors (same values as the TQLM qt3mirror_base.yaml).

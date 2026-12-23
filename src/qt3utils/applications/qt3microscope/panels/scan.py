@@ -975,7 +975,10 @@ class ImageScanTab(_PlotTab):
                 "min_position_1": mn1, "max_position_1": mx1, "min_position_2": mn2, "max_position_2": mx2,
                 "data_x": np.linspace(mn1, mx1, n), "data_y": np.linspace(mn2, mx2, n),
                 "data_z": np.full((n, n), np.nan), "index": 0, "return_to": before,
-                "mode": self.cfg.get("mode", "raster"),
+                # Photodiode scans always run raster (Kendall, 2026-12-23): every
+                # row the same direction, so piezo lag can't shift alternate rows.
+                # Profile scan: image: photodiode_mode overrides.
+                "mode": self.cfg.get("photodiode_mode", "raster") if pd else self.cfg.get("mode", "raster"),
                 # photodiode: the DAQ input it was read with (None = photon counter)
                 "photodiode": dict(pd) if pd else None, "unit": "V" if pd else "cts/s",
                 "detector": pd["name"] if pd else counters.detector_name(self.engine.counter_cfg),
