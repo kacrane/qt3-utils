@@ -1042,6 +1042,16 @@ class ImageScanTab(_PlotTab):
             return
         self.engine.submit("scan start", lambda: self.engine.ctrl().counter_controller.start(), self._row_or_fail)
 
+    def _start_settle(self, index):
+        """Extra wait (s) before the first row of a run (Start or Continue): the
+        piezos jump there from the reference position, tens of µm, and are
+        still moving after inter_scan_settle_time, which made the first row
+        look different (Kendall, 2026-12-23). Later rows step one pixel.
+        Profile scan: image: start_settle_time (default 0.5 s)."""
+        if index != getattr(self, "_run_started", (0, None))[1]:
+            return 0.0
+        return max(0.0, float(self.cfg.get("start_settle_time", 0.5)))
+
     def _photodiode_row_job(self, scan, index):
         """One row read with a photodiode: a hardware-timed DAQ job (scan_photodiode.py)."""
         from qt3utils.applications.qt3microscope.panels.scan_photodiode import photodiode_row
@@ -1055,7 +1065,7 @@ class ImageScanTab(_PlotTab):
         positions = np.linspace(hi, lo, n) if back else np.linspace(lo, hi, n)
         ax2.go_to_position(position=float(scan["data_y"][index]))
         ax1.go_to_position(position=float(positions[0]))  # row start, then let the piezos settle
-        time.sleep(settle)
+        time.sleep(settle + self._start_settle(index))
         row = photodiode_row(ax1, positions, scan["time_per_pixel"], pd["device"], pd["channel"],
                              settle_fraction=float(self.cfg.get("photodiode_settle_fraction", 0.0)))
         if back:
@@ -1074,6 +1084,11 @@ class ImageScanTab(_PlotTab):
         ax1 = getattr(c, f"{scan['axis_1']}_axis_controller")
         ax2 = getattr(c, f"{scan['axis_2']}_axis_controller")
         c._set_axis(axis_controller=ax2, position=float(scan["data_y"][index]))
+        extra = self._start_settle(index)
+        if extra:  # first row of a run: be at the row start and let the long jump settle
+            c._set_axis(axis_controller=ax1, position=float(scan["max_position_1"] if (
+                scan.get("mode", "raster") == "snake" and index % 2 == 1) else scan["min_position_1"]))
+            time.sleep(extra)
         time.sleep(c.inter_scan_settle_time)
         n = scan["n_pixels"]
         lo, hi = scan["min_position_1"], scan["max_position_1"]
