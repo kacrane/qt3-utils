@@ -174,6 +174,11 @@ class CalibratedPowerPanel:
         if self.superk is not None:
             self._apply_superk()
         hub.on_close(self.close)
+        self.readings = getattr(hub, "readings", None)  # Tools > Power meter reads these
+        if self.readings is not None:
+            for d in self.detectors:
+                self.readings.declare(f"power:{d['name']}", f"Power: {d.get('label') or d['name']}", "mW",
+                                      start=self.start, running=lambda: self.running)
         section.after(500, self._santec_tick)
         if self.laser_cfg:
             section.after(300, self._laser_tick)
@@ -947,6 +952,7 @@ class CalibratedPowerPanel:
                 powers.append(None)
                 for k in ("mw", "big_mw"):
                     r[k].configure(text="WL in", fg=C.faint)
+                self._publish(name, None, "WL in: the lasers are blocked")
             else:
                 try:
                     p = self.to_mw(name, v)
@@ -954,6 +960,7 @@ class CalibratedPowerPanel:
                     logger.warning("power conversion failed for %s: %r", name, e)
                     p = float("nan")
                 powers.append(p)
+                self._publish(name, p)
                 for k in ("mw", "big_mw"):
                     r[k].configure(text=f"{p:.4f}", fg=C.red if r.get("outdated") else C.reading)
             gain = self.gains.get(name)
@@ -975,6 +982,11 @@ class CalibratedPowerPanel:
             if alert != getattr(self, "_outdated_alert", None):
                 self._outdated_alert = alert
                 self.section.set_alert(alert)
+
+    def _publish(self, name, mw, note=""):
+        if self.readings is not None:
+            ok = mw is not None and mw == mw  # not NaN
+            self.readings.publish(f"power:{name}", [mw] if ok else [], note=note)
 
     def close(self):
         self._closing = True

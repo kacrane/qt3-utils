@@ -135,6 +135,9 @@ class MicroscopeWindow:
 
         self.hub = Hub(window)  # before the body: the XY micrometer box uses it
         self.hub.setup = self.setup  # the SuperK link names this microscope to the other PC
+        from qt3utils.applications.qt3microscope.readings import Readings
+        self.hub.readings = Readings()  # live readings for Tools > Power meter
+        self.meter = None
         js_cfg = (self.profile.get("hardware") or {}).get("joystick")
         if js_cfg:  # one USB joystick shared by the XY box and the piezos
             from qt3utils.applications.qt3microscope.joystick_control import JoystickControl
@@ -144,6 +147,7 @@ class MicroscopeWindow:
         self._build_body()
         self._build_footer()
         self._attach_panels()
+        self._fill_tools_menu()
         window.protocol("WM_DELETE_WINDOW", self.quit)
         window.after(300, self._restore_late)
         window.after(STATE_SAVE_EVERY_MS, self._autosave)
@@ -176,10 +180,44 @@ class MicroscopeWindow:
         view.add_cascade(label="Drawer sections", menu=self.sections_menu)
         bar.add_cascade(label="View", menu=view)
 
+        # Tools: windows and tabs for measurements that aren't a drawer section.
+        # Filled in once the panels exist (_fill_tools_menu).
+        self.tools_menu = tk.Menu(bar, tearoff=0)
+        bar.add_cascade(label="Tools", menu=self.tools_menu)
+
         help_menu = tk.Menu(bar, tearoff=0)
         help_menu.add_command(label="User Manual", command=self.open_user_manual)
         bar.add_cascade(label="Help", menu=help_menu)
         self.window.config(menu=bar)
+
+    def _fill_tools_menu(self):
+        """Tools menu (Kendall 2026-12-29): Power meter, plus the power
+        calibration and the SNSPD critical current check where this setup has
+        them. The buttons in the drawer sections still open them too."""
+        menu = self.tools_menu
+        menu.add_command(label="Power meter…", command=self.open_meter)
+        power = self.panels.get("power")
+        snspd = self.panels.get("snspd")
+        extra = []
+        if power is not None and hasattr(power, "open_calibrate"):
+            extra.append(("Power calibration…", power.open_calibrate))
+        if snspd is not None and hasattr(snspd, "open_iv"):
+            extra.append(("SNSPD critical current check…", snspd.open_iv))
+        if extra:
+            menu.add_separator()
+        for label, fn in extra:
+            menu.add_command(label=label, command=fn)
+
+    def open_meter(self):
+        if self.meter is not None:
+            self.meter.lift()
+            return
+        from qt3utils.applications.qt3microscope.panels.meter import MeterWindow
+
+        def closed():
+            self.meter = None
+        self.meter = MeterWindow(self.window, self.hub.readings, setup=self.setup, scale=self.scale,
+                                 on_close=closed)
 
     def _build_status_strip(self):
         strip = tk.Frame(self.window, bd=1, relief="raised", padx=6, pady=4)
@@ -1053,6 +1091,8 @@ class MicroscopeWindow:
                   foreground=C.red, wraplength=self.px(330), justify="left").pack(anchor="w")
 
     def quit(self):
+        if self.meter is not None:
+            self.meter.close()  # saves its place and settings
         self.save_state()
         self.hub.close()
         self.window.destroy()

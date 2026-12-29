@@ -130,6 +130,19 @@ class ScopePanel:
         self._enable_buttons()
         self._show_signal_names()
         hub.on_close(self.close)
+        # Tools > Power meter can show the count rate (SPCM / SNSPD) as a source.
+        self.readings = getattr(hub, "readings", None)
+        if self.readings is not None:
+            self.readings.declare("scope", self._meter_label(), self._meter_unit(), start=self.start,
+                                  running=lambda: self.running, order=100)
+
+    def _meter_label(self):
+        if self.pd is not None:
+            return f"Scope: {self.pd.get('label') or self.pd['name']}"
+        return f"Scope: {counters.detector_name(self.cfg)}"
+
+    def _meter_unit(self):
+        return "V" if self.pd is not None else "cts/s" if self.get_rate else "cts"
 
     # -- GUI ---------------------------------------------------------------
     def _build(self, body):
@@ -243,6 +256,8 @@ class ScopePanel:
         self._show_signal_names()
         self.set_status("—", GRAY)
         self._init_axes()
+        if self.readings is not None:
+            self.readings.declare("scope", self._meter_label(), self._meter_unit())
 
     def _show_signal_names(self):
         pd = self.pd
@@ -573,6 +588,10 @@ class ScopePanel:
             self._sat_warned = counters.warn_if_saturated(self.plot_frame, ys, self.pd, "scope run")
         self.data_x.extend(xs)
         self.data_y.extend(ys)
+        if self.readings is not None and ys:
+            origin = getattr(self, "_origin", None)
+            self.readings.publish("scope", ys, times=[origin + x for x in xs] if origin is not None else None,
+                                  label=self._meter_label(), unit=self._meter_unit())
         if ys:
             text = self._format(ys[-1])
             self.rate_lbl.configure(text=text)
