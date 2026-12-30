@@ -121,6 +121,10 @@ def band_wavelengths(center_nm: float, linewidth_nm: float) -> np.ndarray:
 # Points whose path let through less than this are ignored in fits: dividing by
 # a near-zero transmission would blow up any error in the curve.
 MIN_PATH_TRANSMISSION = 0.01
+# A calibration point "doesn't fit" when it is further than these (in
+# quadrature) from the line through the other points at its wavelength.
+OUTLIER_REL_TOL = 0.03
+OUTLIER_ABS_TOL_V = 0.001
 
 # Gain switch positions on the Thorlabs PDA50B2 and PDA100A2 (8 positions, 10 dB steps).
 GAIN_OPTIONS_DB: Dict[str, Tuple[int, ...]] = {
@@ -147,6 +151,14 @@ _SCAN_CACHE: Dict[Path, tuple] = {}
 
 def _unity_transmission(_point: "CalibrationPoint") -> float:
     return 1.0
+
+
+def _weighted_line(P, V, k_guess, rel_tol, abs_tol_v):
+    """Fit V = k P + offset, each point weighted by 1 / its tolerance."""
+    w = 1.0 / np.sqrt(abs_tol_v ** 2 + (rel_tol * k_guess * P) ** 2)
+    A = np.vstack([P, np.ones_like(P)]).T
+    k, offset = np.linalg.lstsq(A * w[:, None], V * w, rcond=None)[0]
+    return float(k), float(offset)
 
 
 @dataclass
@@ -213,6 +225,19 @@ class DetectorCalibration:
         _BAND_FACTOR_CACHE[key] = value
         return value
 
+    def _groups(self) -> Dict[float, List[Tuple[int, float, float]]]:
+        """Points by wavelength as (index in self.points, power the model sees, voltage)."""
+        groups: Dict[float, List[Tuple[int, float, float]]] = {}
+        for i, p in enumerate(self.points):
+            t = self.point_transmission(p)
+            if t < MIN_PATH_TRANSMISSION:
+                continue
+            # Power the detector model sees at the center wavelength: power at the
+            # objective with the path removed, corrected for the linewidth.
+            p_eq = p.power_mw / t * self.band_factor(p.wavelength_nm, p.linewidth_nm)
+            groups.setdefault(round(float(p.wavelength_nm), 3), []).append((i, p_eq, p.voltage_v))
+        return groups
+
     def fit_by_wavelength(self) -> List[Tuple[float, float, float, int]]:
         """
         Fit the measured points at each wavelength.
@@ -220,21 +245,12 @@ class DetectorCalibration:
         Returns:
             Sorted list of (wavelength_nm, k_v_per_mw, offset_v, n_points).
         """
-        groups: Dict[float, List[Tuple[float, float]]] = {}
-        for p in self.points:
-            t = self.point_transmission(p)
-            if t < MIN_PATH_TRANSMISSION:
-                continue
-            # Power the detector model sees at the center wavelength: power at the
-            # objective with the path removed, corrected for the linewidth.
-            p_eq = p.power_mw / t * self.band_factor(p.wavelength_nm, p.linewidth_nm)
-            groups.setdefault(round(float(p.wavelength_nm), 3), []).append((p_eq, p.voltage_v))
-
+        groups = self._groups()
         fits = []
         for wl in sorted(groups):
             pts = groups[wl]
-            P = np.array([pv[0] for pv in pts], dtype=float)
-            V = np.array([pv[1] for pv in pts], dtype=float)
+            P = np.array([pv[1] for pv in pts], dtype=float)
+            V = np.array([pv[2] for pv in pts], dtype=float)
             if len(np.unique(P)) >= 2:
                 k, offset = np.polyfit(P, V, 1)
             else:
@@ -242,6 +258,60 @@ class DetectorCalibration:
                 offset = 0.0
             fits.append((wl, float(k), float(offset), len(pts)))
         return fits
+
+    def outliers_by_wavelength(
+        self, rel_tol: float = OUTLIER_REL_TOL, abs_tol_v: float = OUTLIER_ABS_TOL_V
+    ) -> Dict[float, Tuple[float, float, Dict[int, float]]]:
+        """
+        Find points that don't fit the others at their wavelength.
+
+        A point fits when its voltage is within abs_tol_v + rel_tol of the line
+        through the other points (added in quadrature, so near-dark points are
+        judged by the voltage noise and bright ones by the relative error). The
+        line is a weighted fit with the same tolerances, so the low-power points
+        pin the offset and bad points don't drag the others off. The worst point
+        beyond the tolerance is set aside and the rest refit, until all the rest
+        fit. A wavelength needs 4 points (3 left over, 2 of them lit) to judge.
+
+        Returns:
+            {wavelength_nm: (k_v_per_mw, offset_v, {point index: deviation})}
+            for each wavelength that has points that don't fit. k and the offset
+            are the fit without them. The deviation is (V - fit) / (k * P), a
+            fraction (-0.4 = reads 40% low), or the deviation in volts for a
+            dark (0 mW) point.
+        """
+        out = {}
+        for wl, pts in self._groups().items():
+            if len(pts) < 4:
+                continue
+            idx = np.array([pv[0] for pv in pts])
+            P = np.array([pv[1] for pv in pts], dtype=float)
+            V = np.array([pv[2] for pv in pts], dtype=float)
+            if len(np.unique(P)) < 2:
+                continue
+            keep = np.ones(len(P), dtype=bool)
+            k, offset = np.polyfit(P, V, 1)
+            while True:
+                for _ in range(3):  # the weights depend on k
+                    k, offset = _weighted_line(P[keep], V[keep], k, rel_tol, abs_tol_v)
+                tol = np.sqrt(abs_tol_v ** 2 + (rel_tol * k * P) ** 2)
+                z = np.where(keep, np.abs(V - (k * P + offset)) / tol, 0.0)
+                j = int(np.argmax(z))
+                if z[j] <= 1.0:
+                    break
+                left = keep.copy()
+                left[j] = False
+                if left.sum() < 3 or np.count_nonzero(P[left] > 0) < 2:
+                    break
+                keep = left
+            if keep.all():
+                continue
+            dev = {}
+            for j in np.flatnonzero(~keep):
+                d = V[j] - (k * P[j] + offset)
+                dev[int(idx[j])] = float(d / (k * P[j])) if P[j] > 0 and k != 0 else float(d)
+            out[wl] = (float(k), float(offset), dev)
+        return out
 
     def factor_and_offset(self, wavelength_nm: float) -> Tuple[float, float]:
         """Return (k in V/mW, offset in V) at this wavelength."""

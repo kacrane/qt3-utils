@@ -432,9 +432,16 @@ class CalibrateTab:
         self.lbl_hint.config(text=hint, fg=C.red if blocked and "points are for" in blocked else C.muted)
         self._post_hint(hint, important=bool(blocked and "points are for" in blocked) or self._busy is not None)
         source = f"adding to {self.base_path.name}" if self.base_path else "new calibration"
+        n_bad = sum(len(o[2]) for o in self._outliers().values())
         self._status_tip = f"{len(self.points.points)} points, {source}" + (" (unsaved)" if self.dirty else "")
-        self.lbl_status.config(text=f"{len(self.points.points)} points" + (", unsaved" if self.dirty else ""),
-                               fg=C.orange if self.dirty else C.muted)
+        if n_bad:
+            self._status_tip += (f". {n_bad} in red don't fit the others at their wavelength (more than "
+                                 f"{self.cal.OUTLIER_REL_TOL * 100:g}% or {self.cal.OUTLIER_ABS_TOL_V * 1000:g} mV "
+                                 "off), most likely read while the power was still changing. Select them and "
+                                 "Delete Selected; Save also offers to.")
+        self.lbl_status.config(text=f"{len(self.points.points)} points" + (", unsaved" if self.dirty else "") +
+                               (f", {n_bad} don't fit" if n_bad else ""),
+                               fg=C.red if n_bad else (C.orange if self.dirty else C.muted))
         self._show_sweep_section()
 
     def _post_hint(self, hint, important):
@@ -471,22 +478,42 @@ class CalibrateTab:
         self.tree.delete(*self.tree.get_children())
         det = self.points
         fits = {wl: (k, off, n) for wl, k, off, n in det.fit_by_wavelength()} if det.points else {}
+        self.tree.tag_configure("bad", foreground=C.red)
+        bad = self._outliers()
         newest_wl = det.points[-1].wavelength_nm if det.points else None
         for wl in sorted({p.wavelength_nm for p in det.points}):
             fit = fits.get(wl)
+            out = bad.get(round(float(wl), 3))
             label = f"{wl:g} nm" + (f": {fit[0]:.4g} V/mW, offset {fit[1] * 1000:+.1f} mV" if fit else "")
-            parent = self.tree.insert("", "end", iid=f"w{wl}", text=label, open=(wl == newest_wl),
-                                      values=("", "", f"{fit[0]:.4g}" if fit else ""))
+            if out:
+                label += f"; {out[0]:.4g} without the red"
+            parent = self.tree.insert("", "end", iid=f"w{wl}", text=label, open=(wl == newest_wl or bool(out)),
+                                      values=("", "", f"{fit[0]:.4g}" if fit else ""),
+                                      tags=("bad",) if out else ())
             for i, p in enumerate(det.points):
                 if p.wavelength_nm != wl:
                     continue
                 k = (p.voltage_v - fit[1]) / p.power_mw if (fit and p.power_mw > 0) else None
-                self.tree.insert(parent, "end", iid=f"p{i}", text="dark" if p.power_mw == 0 else "",
+                text = "dark" if p.power_mw == 0 else ""
+                dev = out[2].get(i) if out else None
+                if dev is not None:
+                    text = _describe_dev(p, dev)
+                self.tree.insert(parent, "end", iid=f"p{i}", text=text, tags=("bad",) if dev is not None else (),
                                  values=(f"{p.power_mw:.5g}", f"{p.voltage_v:.5f}", f"{k:.4g}" if k else ""))
         if det.points:
             last = f"p{len(det.points) - 1}"
             if self.tree.exists(last):
                 self.tree.see(last)
+
+    def _outliers(self):
+        """{wavelength: (k, offset, {point index: deviation})} for points that don't fit."""
+        if self.points is None or not self.points.points:
+            return {}
+        try:
+            return self.points.outliers_by_wavelength()
+        except Exception:  # never let the check stop the tab
+            logger.exception("outlier check failed")
+            return {}
 
     # -- meter -----------------------------------------------------------------
     def toggle_meter(self):
@@ -1165,6 +1192,28 @@ class CalibrateTab:
 
     def save(self):
         cal = self.cal
+        bad = self._outliers()
+        if bad:
+            lines = []
+            for wl in sorted(bad):
+                for i, dev in sorted(bad[wl][2].items()):
+                    lines.append(f"  {wl:g} nm, {_fmt_mw(self.points.points[i].power_mw)}: "
+                                 f"{_describe_dev(self.points.points[i], dev)}")
+            n = len(lines)
+            fits = ", ".join(f"{bad[wl][0]:.4g} V/mW at {wl:g} nm" for wl in sorted(bad))
+            answer = messagebox.askyesnocancel(
+                "Save",
+                f"{n} {'point doesn' if n == 1 else 'points don'}'t fit the others (shown in red):\n"
+                + "\n".join(lines[:12]) + ("\n  ..." if n > 12 else "") +
+                f"\n\nWithout them the fit is {fits}.\n\n"
+                "Yes: delete them, then save.\nNo: save all points.\nCancel: don't save.",
+                parent=self.win)
+            if answer is None:
+                return
+            if answer:
+                for i in sorted((i for o in bad.values() for i in o[2]), reverse=True):
+                    del self.points.points[i]
+                logger.info("deleted %d calibration points that did not fit before saving", n)
         name, optics, gain = self.key
         installed = self.points.points[0].path if self.points.points else self.installed()
         cal.CALIBRATIONS_DIR.mkdir(parents=True, exist_ok=True)
@@ -1221,6 +1270,13 @@ def _no_grow(label, min_wrap):
     whatever width the layout gives it."""
     label.configure(width=1, wraplength=min_wrap)
     label.bind("<Configure>", lambda e: label.configure(wraplength=max(e.width - 4, min_wrap)), add="+")
+
+
+def _describe_dev(point, dev):
+    """Short text for a point that doesn't fit (dev from outliers_by_wavelength)."""
+    if point.power_mw > 0:
+        return f"doesn't fit: {abs(dev) * 100:.0f}% {'low' if dev < 0 else 'high'}"
+    return f"dark doesn't fit: {dev * 1000:+.1f} mV"
 
 
 def _fmt_mw(p):

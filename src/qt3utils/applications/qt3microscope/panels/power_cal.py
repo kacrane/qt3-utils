@@ -474,6 +474,9 @@ class CalibratedPowerPanel:
                 self.path_src[slot] = src
             else:
                 ToolTip(box, f"The optic installed in the {slot} slot. Calibrations are matched to it.")
+                add = ttk.Button(line, text="Add...", width=6, command=lambda s=slot: self.add_optic(s))
+                add.pack(side="left")
+                ToolTip(add, f"Add a new optic to the {slot} list on this PC, with its curve file if you have it.")
             self.path_vars[slot] = var
             self.path_boxes[slot] = box
 
@@ -617,6 +620,17 @@ class CalibratedPowerPanel:
             pass
         self.load_newest()
         self.refresh_status()
+
+    def add_optic(self, slot):
+        from qt3utils.applications.qt3microscope.panels.power_add_optic import AddOpticDialog
+
+        def added(name):
+            self.path_model.add_option(slot, name)
+            self.path_boxes[slot].configure(values=list(self.path_model.slots[slot]["options"]))
+            self._set_optic(slot, name)
+            self._say(f"Added {name} to {slot} and selected it. Calibrate with it installed.")
+
+        AddOpticDialog(self.path_boxes[slot], slot, self.path_model.slots[slot]["options"], added)
 
     def _optic_changed(self, slot):
         self._set_optic(slot, self.path_vars[slot].get())
